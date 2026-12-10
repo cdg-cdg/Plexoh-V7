@@ -857,11 +857,7 @@ private fun DownloadsPage(active: List<com.cdgapp.plexoh.domain.model.DownloadPr
 private fun SystemPage(status: SystemStatusInfo) {
     Row(modifier = Modifier.fillMaxSize().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SystemStatItem(
-                "Almacenamiento",
-                status.freeStorageGb?.let { String.format("%.1f GB Libres", it) } ?: "Desconocido",
-                Icons.Rounded.Storage
-            )
+            SystemStatItem("Almacenamiento", String.format("%.1f GB Libres", status.freeStorageGb), Icons.Rounded.Storage)
             SystemStatItem("AdBlock", "${status.blockedCount} bloqueos", Icons.Rounded.Shield)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {

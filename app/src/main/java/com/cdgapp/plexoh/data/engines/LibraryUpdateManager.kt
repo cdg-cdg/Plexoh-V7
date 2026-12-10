@@ -145,7 +145,7 @@ class LibraryUpdateManager @Inject constructor(
             LibraryComponentId.NEWPIPE -> newPipeEngine.updateEngine()
             LibraryComponentId.FFMPEG -> Result.success("FFmpeg embebido verificado (${youtubeDlEngine.processorStatus.value.version})")
             LibraryComponentId.LIBVLC -> Result.success("LibVLC 3.6.5 verificado (Video VP9/AV1/H.264/HLS)")
-            LibraryComponentId.MEDIA3 -> Result.success("Media3 ExoPlayer 1.11.1 verificado (Audio Music Hub)")
+            LibraryComponentId.MEDIA3 -> Result.success("Media3 ExoPlayer 1.5.1 verificado (Audio Music Hub)")
         }
         markUpdating(
             id = id,
@@ -280,7 +280,7 @@ class LibraryUpdateManager @Inject constructor(
         LibraryComponentInfo(
             id = LibraryComponentId.MEDIA3,
             name = "Media3 / ExoPlayer",
-            currentVersion = "1.11.1",
+            currentVersion = "1.5.1",
             canSelfUpdate = false,
             statusNote = "Motor exclusivo de audio (Plexoh Music Hub)"
         )

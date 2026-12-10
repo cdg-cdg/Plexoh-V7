@@ -84,7 +84,6 @@ import com.cdgapp.plexoh.domain.model.LibraryItem
 import com.cdgapp.plexoh.ui.theme.PlexohColors
 import java.io.File
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.delay
@@ -102,16 +101,13 @@ internal fun LibVlcVideoPlayerPanel(
     onActiveItemChanged: (LibraryItem) -> Unit,
     onError: (String) -> Unit,
     resolveUri: (LibraryItem) -> Uri,
-    getInitialPositionMs: () -> Long,
-    getInitialPlayWhenReady: () -> Boolean,
+    initialPositionMs: Long = 0L,
     isFullscreen: Boolean = false,
     fillScreenZoom: Boolean = false,
     onToggleFullscreen: () -> Unit = {},
     onToggleResizeMode: () -> Unit = {},
     onToggleOrientation: () -> Unit = {},
     onRequestInfo: () -> Unit = {},
-    onPositionChanged: (String, Long) -> Unit,
-    onPlaybackStateChanged: (Boolean) -> Unit,
     onVideoMetricsUpdated: (LiveVideoMetrics) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -154,8 +150,6 @@ internal fun LibVlcVideoPlayerPanel(
 
     val latestItems by rememberUpdatedState(items)
     val latestCurrentItem by rememberUpdatedState(currentItem)
-    val latestOnPositionChanged by rememberUpdatedState(onPositionChanged)
-    val latestOnPlaybackStateChanged by rememberUpdatedState(onPlaybackStateChanged)
     val latestOnError by rememberUpdatedState(onError)
     val latestOnMetrics by rememberUpdatedState(onVideoMetricsUpdated)
     val latestCurrentIndexState by rememberUpdatedState(currentIndexState)
@@ -175,10 +169,9 @@ internal fun LibVlcVideoPlayerPanel(
     val libVLC = remember(context) { LibVlcVideoSupport.createLibVlc(context) }
     val mediaPlayer = remember(libVLC) { MediaPlayer(libVLC) }
     val activePreparedRef = remember { AtomicReference<PreparedLibVlcMedia?>(null) }
-    val pendingInitialSeekRef = remember(mediaPlayer) { AtomicLong(0L) }
-    val pendingInitialPauseRef = remember(mediaPlayer) { AtomicBoolean(false) }
-    val playbackIntentRef = remember(mediaPlayer) { AtomicBoolean(false) }
-    val lastLoadedItemIdRef = remember(mediaPlayer) { AtomicReference<String?>(null) }
+    val pendingInitialSeekRef = remember(items, initialIndex, initialPositionMs) {
+        AtomicLong(initialPositionMs.coerceAtLeast(0L))
+    }
     var attachedLayout by remember { mutableStateOf<VLCVideoLayout?>(null) }
 
     LaunchedEffect(gestureHudText) {
@@ -236,25 +229,15 @@ internal fun LibVlcVideoPlayerPanel(
                     mainHandler.post {
                         isPlaying = true
                         isBuffering = false
-                        playbackIntentRef.set(true)
-                        latestOnPlaybackStateChanged(true)
                         val len = mediaPlayer.length
                         if (len > 0L) totalDurationMs = len
                         val pendingSeekMs = pendingInitialSeekRef.getAndSet(0L)
                         if (pendingSeekMs > 0L) {
                             runCatching { mediaPlayer.time = pendingSeekMs }
                             currentTimeMs = pendingSeekMs
-                            val itemId = lastLoadedItemIdRef.get() ?: latestCurrentItem.id
-                            latestOnPositionChanged(itemId, pendingSeekMs)
                             if (len > 0L) {
                                 seekSliderValue = (pendingSeekMs.toFloat() / len.toFloat()).coerceIn(0f, 1f)
                             }
-                        }
-                        if (pendingInitialPauseRef.compareAndSet(true, false)) {
-                            mediaPlayer.pause()
-                            isPlaying = false
-                            playbackIntentRef.set(false)
-                            latestOnPlaybackStateChanged(false)
                         }
                         val track = runCatching { mediaPlayer.currentVideoTrack }.getOrNull()
                         if (track != null && track.width > 0 && track.height > 0) {
@@ -281,8 +264,6 @@ internal fun LibVlcVideoPlayerPanel(
                     mainHandler.post {
                         isPlaying = false
                         isBuffering = false
-                        playbackIntentRef.set(false)
-                        latestOnPlaybackStateChanged(false)
                     }
                 }
                 MediaPlayer.Event.Buffering -> {
@@ -293,8 +274,6 @@ internal fun LibVlcVideoPlayerPanel(
                     val time = event.timeChanged.coerceAtLeast(0L)
                     mainHandler.post {
                         currentTimeMs = time
-                        val itemId = lastLoadedItemIdRef.get() ?: latestCurrentItem.id
-                        latestOnPositionChanged(itemId, time)
                         val len = mediaPlayer.length
                         if (len > 0L) totalDurationMs = len
                         if (!isUserSeeking && totalDurationMs > 0L) {
@@ -363,9 +342,6 @@ internal fun LibVlcVideoPlayerPanel(
                     activity.window.attributes = lp
                 }
             }
-            val itemId = lastLoadedItemIdRef.get() ?: latestCurrentItem.id
-            latestOnPositionChanged(itemId, mediaPlayer.time.coerceAtLeast(0L))
-            latestOnPlaybackStateChanged(playbackIntentRef.get())
             runCatching { mediaPlayer.stop() }
             activePreparedRef.getAndSet(null)?.releaseResources()
             runCatching {
@@ -397,16 +373,6 @@ internal fun LibVlcVideoPlayerPanel(
         seekSliderValue = 0f
         videoWidth = 0
         videoHeight = 0
-        val previousItemId = lastLoadedItemIdRef.get()
-        val resumePositionMs = if (previousItemId == null || previousItemId == currentItem.id) {
-            getInitialPositionMs().coerceAtLeast(0L)
-        } else {
-            0L
-        }
-        val resumePlayback = getInitialPlayWhenReady()
-        pendingInitialSeekRef.set(resumePositionMs)
-        pendingInitialPauseRef.set(!resumePlayback)
-        playbackIntentRef.set(resumePlayback)
 
         runCatching {
             mediaPlayer.stop()
@@ -423,7 +389,6 @@ internal fun LibVlcVideoPlayerPanel(
             )
             activePreparedRef.set(prepared)
             mediaPlayer.media = prepared.media
-            lastLoadedItemIdRef.set(currentItem.id)
 
             currentItem.subtitlePath?.takeIf { it.isNotBlank() }?.let { subPath ->
                 val subUri = if (subPath.startsWith("content://", true)) {
@@ -476,7 +441,6 @@ internal fun LibVlcVideoPlayerPanel(
                         }
                         runCatching { mediaPlayer.time = nextPos }
                         currentTimeMs = nextPos
-                        latestOnPositionChanged(currentItem.id, nextPos)
                         gestureHudIcon = if (isRight) "FWD" else "REW"
                         gestureHudText = if (isRight) "+10s" else "-10s"
                     }
@@ -670,13 +634,9 @@ internal fun LibVlcVideoPlayerPanel(
                                     if (mediaPlayer.isPlaying) {
                                         mediaPlayer.pause()
                                         isPlaying = false
-                                        playbackIntentRef.set(false)
-                                        latestOnPlaybackStateChanged(false)
                                     } else {
                                         mediaPlayer.play()
                                         isPlaying = true
-                                        playbackIntentRef.set(true)
-                                        latestOnPlaybackStateChanged(true)
                                     }
                                 }
                             },
@@ -728,7 +688,6 @@ internal fun LibVlcVideoPlayerPanel(
                                 val targetMs = (seekSliderValue * totalDurationMs).toLong().coerceAtLeast(0L)
                                 runCatching { mediaPlayer.time = targetMs }
                                 currentTimeMs = targetMs
-                                latestOnPositionChanged(currentItem.id, targetMs)
                                 isUserSeeking = false
                             },
                             colors = SliderDefaults.colors(

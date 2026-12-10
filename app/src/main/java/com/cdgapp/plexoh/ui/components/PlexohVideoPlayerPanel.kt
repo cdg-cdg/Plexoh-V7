@@ -83,7 +83,6 @@ import com.cdgapp.plexoh.data.playback.PlexohMediaCache
 import com.cdgapp.plexoh.domain.model.LibraryItem
 import com.cdgapp.plexoh.ui.theme.PlexohColors
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -93,16 +92,11 @@ import kotlinx.coroutines.withContext
 internal fun PlexohVideoPlayerPanel(
     items: List<LibraryItem>,
     initialIndex: Int,
-    playbackRequestId: String,
-    getInitialPositionMs: () -> Long,
-    getInitialPlayWhenReady: () -> Boolean,
     headers: Map<String, String>,
     playbackSpeed: Float,
     isInPipMode: Boolean,
     mediaCache: PlexohMediaCache,
     onActiveItemChanged: (LibraryItem) -> Unit,
-    onPositionChanged: (String, Long) -> Unit,
-    onPlaybackStateChanged: (Boolean) -> Unit,
     onError: (String) -> Unit,
     resolveUri: (LibraryItem) -> Uri,
     onCodecFallbackToLibVlc: (Long) -> Unit = {},
@@ -116,15 +110,12 @@ internal fun PlexohVideoPlayerPanel(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val latestIsInPipMode by rememberUpdatedState(isInPipMode)
 
-    var currentIndex by remember(items, playbackRequestId) {
+    var currentIndex by remember(items, initialIndex) {
         mutableIntStateOf(initialIndex.coerceIn(0, (items.size - 1).coerceAtLeast(0)))
     }
     val currentItem = items.getOrNull(currentIndex) ?: return
     val latestItems by rememberUpdatedState(items)
-    val latestOnPositionChanged by rememberUpdatedState(onPositionChanged)
-    val latestOnPlaybackStateChanged by rememberUpdatedState(onPlaybackStateChanged)
     val latestOnCodecFallback by rememberUpdatedState(onCodecFallbackToLibVlc)
     val latestOnError by rememberUpdatedState(onError)
     val latestOnMetrics by rememberUpdatedState(onVideoMetricsUpdated)
@@ -148,7 +139,7 @@ internal fun PlexohVideoPlayerPanel(
             .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory))
             .build()
             .apply {
-                playWhenReady = false
+                playWhenReady = true
                 addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
                         val isCodecOrContainerError =
@@ -162,8 +153,6 @@ internal fun PlexohVideoPlayerPanel(
                         DiagnosticLogger.record("VideoPlayer/Media3", "Error Playback (${error.errorCodeName})", error)
                         if (isCodecOrContainerError) {
                             val resumePosMs = currentPosition.coerceAtLeast(0L)
-                            latestOnPositionChanged(currentMediaItem?.mediaId ?: currentItem.id, resumePosMs)
-                            latestOnPlaybackStateChanged(playWhenReady)
                             runCatching { stop() }
                             latestOnCodecFallback(resumePosMs)
                         } else {
@@ -172,7 +161,6 @@ internal fun PlexohVideoPlayerPanel(
                     }
 
                     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                        mediaItem?.mediaId?.let { latestOnPositionChanged(it, currentPosition.coerceAtLeast(0L)) }
                         val matchedIdx = mediaItem?.mediaId
                             ?.let { id -> latestItems.indexOfFirst { it.id == id } }
                             ?.takeIf { it >= 0 }
@@ -182,7 +170,6 @@ internal fun PlexohVideoPlayerPanel(
                 })
             }
     }
-    val resumeAfterLifecyclePause = remember(exoPlayer) { AtomicBoolean(false) }
 
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -219,13 +206,8 @@ internal fun PlexohVideoPlayerPanel(
         val stateListener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
-                latestOnPlaybackStateChanged(exoPlayer.playWhenReady)
                 val dur = exoPlayer.duration.coerceAtLeast(0L)
                 if (dur > 0L) totalDurationMs = dur
-            }
-
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                latestOnPlaybackStateChanged(playWhenReady)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -257,10 +239,6 @@ internal fun PlexohVideoPlayerPanel(
     }
 
     LaunchedEffect(exoPlayer, isPlaying, controlsVisible, isInPipMode, isUserSeeking) {
-        val activeMediaId = exoPlayer.currentMediaItem?.mediaId
-        if (activeMediaId != null) {
-            latestOnPositionChanged(activeMediaId, exoPlayer.currentPosition.coerceAtLeast(0L))
-        }
         if (!isUserSeeking) {
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             val dur = exoPlayer.duration.coerceAtLeast(0L)
@@ -268,27 +246,21 @@ internal fun PlexohVideoPlayerPanel(
             totalDurationMs = dur
             if (dur > 0L) seekSliderValue = pos.toFloat() / dur.toFloat()
         }
-        if (isPlaying) {
+        if (isPlaying && !isInPipMode && (controlsVisible || isUserSeeking)) {
             while (true) {
                 delay(500L)
-                exoPlayer.currentMediaItem?.mediaId?.let { mediaId ->
-                    latestOnPositionChanged(mediaId, exoPlayer.currentPosition.coerceAtLeast(0L))
-                }
                 if (!isUserSeeking) {
                     val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val dur = exoPlayer.duration.coerceAtLeast(0L)
-                    if (!isInPipMode && controlsVisible) {
-                        currentTimeMs = pos
-                        totalDurationMs = dur
-                        if (dur > 0L) seekSliderValue = pos.toFloat() / dur.toFloat()
-                    }
+                    currentTimeMs = pos
+                    totalDurationMs = dur
+                    if (dur > 0L) seekSliderValue = pos.toFloat() / dur.toFloat()
                 }
             }
         }
     }
 
-    // Rebuild for a new list/request, not for each active-index change as playback advances.
-    LaunchedEffect(items, playbackRequestId) {
+    LaunchedEffect(items, initialIndex) {
         videoWidth = 0
         videoHeight = 0
         val resolvedResult = withContext(Dispatchers.IO) {
@@ -353,9 +325,7 @@ internal fun PlexohVideoPlayerPanel(
         val safeStartIndex = targetItemId
             ?.let { targetId -> mediaItems.indexOfFirst { it.mediaId == targetId }.takeIf { it >= 0 } }
             ?: initialIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0))
-        val resumePositionMs = getInitialPositionMs().coerceAtLeast(0L)
-        exoPlayer.setMediaItems(mediaItems, safeStartIndex, resumePositionMs)
-        exoPlayer.playWhenReady = getInitialPlayWhenReady()
+        exoPlayer.setMediaItems(mediaItems, safeStartIndex, 0L)
         exoPlayer.prepare()
     }
 
@@ -364,25 +334,14 @@ internal fun PlexohVideoPlayerPanel(
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> if (!latestIsInPipMode) {
-                    if (exoPlayer.playWhenReady) resumeAfterLifecyclePause.set(true)
-                    exoPlayer.pause()
-                }
-                Lifecycle.Event.ON_RESUME -> {
-                    if (resumeAfterLifecyclePause.getAndSet(false)) exoPlayer.play()
-                }
+                Lifecycle.Event.ON_PAUSE -> if (!isInPipMode) exoPlayer.pause()
+                Lifecycle.Event.ON_RESUME -> if (!isInPipMode) exoPlayer.play()
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            if (exoPlayer.playbackState != Player.STATE_IDLE) {
-                exoPlayer.currentMediaItem?.mediaId?.let { mediaId ->
-                    latestOnPositionChanged(mediaId, exoPlayer.currentPosition.coerceAtLeast(0L))
-                }
-                latestOnPlaybackStateChanged(exoPlayer.playWhenReady)
-            }
             exoPlayer.release()
         }
     }
