@@ -3,6 +3,7 @@ package com.cdgapp.plexoh.ui.screens.shorts
 import android.content.Intent
 import android.media.AudioManager
 import android.net.Uri
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -81,6 +82,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.cdgapp.plexoh.R
 import com.cdgapp.plexoh.data.engines.newpipe.ShortPlaybackSources
 import com.cdgapp.plexoh.data.engines.newpipe.ShortVideoItem
 import com.cdgapp.plexoh.data.engines.newpipe.YouTubeAudioTrack
@@ -123,6 +125,8 @@ fun ShortsScreen(
         initialValue = viewModel.youtubeHubPlaybackManager.state.value
             .copy(positionMillis = 0L, durationMillis = 0L)
     )
+    val forceAvcInSession by viewModel.youtubeHubPlaybackManager.forceAvcInSession.collectAsStateWithLifecycle()
+    val preferAvcPlayback = forceAvcInSession || viewModel.shouldPreferAvcPlayback()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val focusManager = LocalFocusManager.current
@@ -632,7 +636,11 @@ fun ShortsScreen(
                             }
                             val selectedVariant = selectedSources?.let { sources ->
                                 uiState.selectedPlaybackVariant
-                                    ?: preferredYouTubeVariant(sources, uiState.hubSettings.playbackQuality)
+                                    ?: preferredYouTubeVariant(
+                                        sources = sources,
+                                        quality = uiState.hubSettings.playbackQuality,
+                                        preferAvc = preferAvcPlayback
+                                    )
                             }
                             val activeAudioTrack = selectedVideo?.let { video ->
                                 selectedSources?.let { sources ->
@@ -802,7 +810,8 @@ fun ShortsScreen(
                                         ?: preferredYouTubeVariant(
                                             sources = sources,
                                             quality = uiState.hubSettings.playbackQuality,
-                                            preferMuxedForInstantStart = currentActiveAudio == null || currentActiveAudio.isOriginal
+                                            preferMuxedForInstantStart = currentActiveAudio == null || currentActiveAudio.isOriginal,
+                                            preferAvc = preferAvcPlayback
                                         )
                                 }
                             }
@@ -890,7 +899,8 @@ fun ShortsScreen(
                                         ?: preferredYouTubeVariant(
                                             sources = sources,
                                             quality = uiState.hubSettings.playbackQuality,
-                                            preferMuxedForInstantStart = pageAudioTrack == null || pageAudioTrack.isOriginal
+                                            preferMuxedForInstantStart = pageAudioTrack == null || pageAudioTrack.isOriginal,
+                                            preferAvc = preferAvcPlayback
                                         )
                                 }
                                 val isFollowing = pageSources?.uploaderUrl?.let { chUrl ->
@@ -1097,12 +1107,19 @@ fun ShortsScreen(
                     preferredYouTubeVariant(
                         sources = it,
                         quality = uiState.hubSettings.playbackQuality,
-                        preferMuxedForInstantStart = activeAudio == null || activeAudio.isOriginal
+                        preferMuxedForInstantStart = activeAudio == null || activeAudio.isOriginal,
+                        preferAvc = preferAvcPlayback
                     )
                 }
         } else {
             uiState.selectedPlaybackVariant
-                ?: targetSources?.let { preferredYouTubeVariant(it, uiState.hubSettings.playbackQuality) }
+                ?: targetSources?.let {
+                    preferredYouTubeVariant(
+                        sources = it,
+                        quality = uiState.hubSettings.playbackQuality,
+                        preferAvc = preferAvcPlayback
+                    )
+                }
         }
         YouTubeHubOptionsSheet(
             item = target,
@@ -1872,11 +1889,15 @@ private fun VideoPlaybackContent(
     if (fullscreen) {
         BackHandler { fullscreen = false }
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            key(item.sourceUrl, "fullscreen", player) {
+            key("fullscreen", player) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { viewContext ->
-                        PlayerView(viewContext).apply {
+                        (LayoutInflater.from(viewContext).inflate(R.layout.view_plexoh_texture_player, null, false) as PlayerView).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             useController = false
                             setKeepContentOnPlayerReset(true)
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -2011,11 +2032,15 @@ private fun VideoPlaybackContent(
             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
-            key(item.sourceUrl, "portrait", player) {
+            key("portrait", player) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { viewContext ->
-                        PlayerView(viewContext).apply {
+                        (LayoutInflater.from(viewContext).inflate(R.layout.view_plexoh_texture_player, null, false) as PlayerView).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             useController = false
                             setKeepContentOnPlayerReset(true)
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -2572,7 +2597,7 @@ private fun ShortPageContent(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        PlayerView(ctx).apply {
+                        (LayoutInflater.from(ctx).inflate(R.layout.view_plexoh_texture_player, null, false) as PlayerView).apply {
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT

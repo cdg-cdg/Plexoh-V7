@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.view.LayoutInflater
+import android.view.ViewGroup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -63,6 +65,7 @@ import coil.compose.AsyncImage
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.cdgapp.plexoh.R
 import com.cdgapp.plexoh.capture.CaptureModeService
 import com.cdgapp.plexoh.domain.model.DownloadStatus
 import com.cdgapp.plexoh.ui.components.MusicMiniPlayerBar
@@ -623,11 +626,15 @@ private fun PlayerPage(
                 .background(Color.Black)
                 .clickable(onClick = onOpenYouTubeVideo)
         ) {
-            key(video.sourceUrl, youtubePlaybackManager.player) {
+            key(youtubePlaybackManager.player) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { viewContext ->
-                        PlayerView(viewContext).apply {
+                        (LayoutInflater.from(viewContext).inflate(R.layout.view_plexoh_texture_player, null, false) as PlayerView).apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
                             useController = false
                             setKeepContentOnPlayerReset(true)
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT

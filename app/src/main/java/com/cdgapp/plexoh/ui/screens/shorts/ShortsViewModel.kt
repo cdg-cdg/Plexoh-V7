@@ -1017,7 +1017,8 @@ class ShortsViewModel @Inject constructor(
                                     ?: preferredYouTubeVariant(
                                         sources = sources,
                                         quality = currentState.hubSettings.playbackQuality,
-                                        preferMuxedForInstantStart = preferMuxed
+                                        preferMuxedForInstantStart = preferMuxed,
+                                        preferAvc = shouldPreferAvcPlayback()
                                     )
                                 playHubVideo(
                                     item = pendingItem,
@@ -1092,12 +1093,15 @@ class ShortsViewModel @Inject constructor(
         }
     }
 
+    fun shouldPreferAvcPlayback(): Boolean = youtubeHubPlaybackManager.shouldPreferAvc()
+
     private fun resolvePreloadStreamSelection(
         item: ShortVideoItem,
         sources: ShortPlaybackSources,
         state: ShortsUiState,
         isShortsMode: Boolean
     ): Pair<String, String?> {
+        val preferAvc = shouldPreferAvcPlayback()
         val activeAudio = resolveActiveAudioTrack(item.sourceUrl, sources, state)
         val isNonOriginalAudio = activeAudio != null && !activeAudio.isOriginal
         val variant = if (isShortsMode) {
@@ -1105,21 +1109,33 @@ class ShortsViewModel @Inject constructor(
                 ?: preferredYouTubeVariant(
                     sources = sources,
                     quality = state.hubSettings.playbackQuality,
-                    preferMuxedForInstantStart = !isNonOriginalAudio
+                    preferMuxedForInstantStart = !isNonOriginalAudio,
+                    preferAvc = preferAvc
                 )
         } else {
             preferredYouTubeVariant(
                 sources = sources,
                 quality = state.hubSettings.playbackQuality,
-                preferMuxedForInstantStart = false
+                preferMuxedForInstantStart = false,
+                preferAvc = preferAvc
             )
         }
         val targetHeight = variant?.height ?: 720
-        val closestVideoOnlyUrl = sources.availableVariants
-            .filter { it.videoOnlyUrl != null }
+        val avcVideoOnlyPool = sources.availableVariants.filter { it.videoOnlyUrl != null && it.videoOnlyIsAvc }
+        val videoOnlyPool = if (preferAvc && avcVideoOnlyPool.isNotEmpty()) {
+            avcVideoOnlyPool
+        } else {
+            sources.availableVariants.filter { it.videoOnlyUrl != null }
+        }
+        val closestVideoOnlyUrl = videoOnlyPool
             .minByOrNull { abs(it.height - targetHeight) }
             ?.videoOnlyUrl
-        val videoOnlyCandidate = variant?.videoOnlyUrl ?: closestVideoOnlyUrl ?: sources.videoUrl.takeIf { sources.videoOnly }
+        val variantVideoOnlyUrl = if (preferAvc && variant?.videoOnlyIsAvc == false && avcVideoOnlyPool.isNotEmpty()) {
+            null
+        } else {
+            variant?.videoOnlyUrl
+        }
+        val videoOnlyCandidate = variantVideoOnlyUrl ?: closestVideoOnlyUrl ?: sources.videoUrl.takeIf { sources.videoOnly }
         val useSeparateVideoOnly = if (isNonOriginalAudio) {
             videoOnlyCandidate != null
         } else {
@@ -1411,14 +1427,25 @@ class ShortsViewModel @Inject constructor(
         } else {
             positionMillis.coerceAtLeast(0L)
         }
+        val preferAvc = shouldPreferAvcPlayback()
         val activeAudio = resolveActiveAudioTrack(item.sourceUrl, sources, state)
         val isNonOriginalAudio = activeAudio != null && !activeAudio.isOriginal
         val targetHeight = variant?.height ?: 720
-        val closestVideoOnlyUrl = sources.availableVariants
-            .filter { it.videoOnlyUrl != null }
+        val avcVideoOnlyPool = sources.availableVariants.filter { it.videoOnlyUrl != null && it.videoOnlyIsAvc }
+        val videoOnlyPool = if (preferAvc && avcVideoOnlyPool.isNotEmpty()) {
+            avcVideoOnlyPool
+        } else {
+            sources.availableVariants.filter { it.videoOnlyUrl != null }
+        }
+        val closestVideoOnlyUrl = videoOnlyPool
             .minByOrNull { abs(it.height - targetHeight) }
             ?.videoOnlyUrl
-        val videoOnlyCandidateUrl = variant?.videoOnlyUrl
+        val variantVideoOnlyUrl = if (preferAvc && variant?.videoOnlyIsAvc == false && avcVideoOnlyPool.isNotEmpty()) {
+            null
+        } else {
+            variant?.videoOnlyUrl
+        }
+        val videoOnlyCandidateUrl = variantVideoOnlyUrl
             ?: closestVideoOnlyUrl
             ?: sources.videoUrl.takeIf { sources.videoOnly }
         val useSeparateVideoOnly = if (isNonOriginalAudio) {
@@ -1436,7 +1463,12 @@ class ShortsViewModel @Inject constructor(
         } else {
             null
         }
-        val avcVar = sources.availableVariants.firstOrNull { it.isAvc }
+        val avcVar = if (useSeparateVideoOnly) {
+            avcVideoOnlyPool.firstOrNull()
+                ?: sources.availableVariants.firstOrNull { it.isAvc }
+        } else {
+            sources.availableVariants.firstOrNull { it.isAvc }
+        }
         val avcUrl = avcVar?.let { candidate ->
             if (useSeparateVideoOnly) candidate.videoOnlyUrl ?: candidate.videoUrl else candidate.videoUrl
         }?.takeIf { it != finalVideoUrl }
@@ -1444,6 +1476,11 @@ class ShortsViewModel @Inject constructor(
             if (useSeparateVideoOnly && avcVar.videoOnlyUrl != null) true else avcVar.videoOnly
         } else {
             false
+        }
+        val avcAudioUrl = if (avcIsVideoOnly) {
+            activeAudio?.audioUrl ?: sources.audioUrl
+        } else {
+            null
         }
         val repeatOne = isShortsPlayback && !state.hubSettings.autoAdvanceShorts
         val preferredSubtitleTag = state.selectedSubtitleLanguages[item.sourceUrl]
@@ -1462,7 +1499,8 @@ class ShortsViewModel @Inject constructor(
             activeAudioTrackLabel = activeAudio?.displayName,
             playbackSpeed = state.playbackSpeed,
             fallbackAvcVideoUrl = avcUrl,
-            fallbackAvcIsVideoOnly = avcIsVideoOnly
+            fallbackAvcIsVideoOnly = avcIsVideoOnly,
+            fallbackAvcAudioUrl = avcAudioUrl
         )
         viewModelScope.launch {
             runCatching {
@@ -1498,7 +1536,8 @@ class ShortsViewModel @Inject constructor(
                 ?: preferredYouTubeVariant(
                     sources = nextSources,
                     quality = state.hubSettings.playbackQuality,
-                    preferMuxedForInstantStart = activeAudio == null || activeAudio.isOriginal
+                    preferMuxedForInstantStart = activeAudio == null || activeAudio.isOriginal,
+                    preferAvc = shouldPreferAvcPlayback()
                 )
             playHubVideo(
                 item = nextItem,
@@ -1846,12 +1885,19 @@ class ShortsViewModel @Inject constructor(
 internal fun preferredYouTubeVariant(
     sources: ShortPlaybackSources,
     quality: YouTubeHubQuality,
-    preferMuxedForInstantStart: Boolean = false
+    preferMuxedForInstantStart: Boolean = false,
+    preferAvc: Boolean = false
 ): YouTubeVideoVariant? {
     val variants = sources.availableVariants
     if (variants.isEmpty()) return null
     val maximumHeight = quality.height ?: 1080
     val eligible = variants.filter { it.height <= maximumHeight }
+    val avcPool = if (preferAvc) {
+        eligible.filter { it.isAvc && it.height >= 360 }.ifEmpty { eligible.filter { it.isAvc } }
+    } else {
+        emptyList()
+    }
+    val candidatePool = avcPool.ifEmpty { eligible }
     if (preferMuxedForInstantStart && (quality == YouTubeHubQuality.AUTO || maximumHeight <= 720)) {
         val instantComparator = compareBy<YouTubeVideoVariant> { it.height }
             .thenBy { if (it.isAvc) 1 else 0 }
@@ -1864,7 +1910,7 @@ internal fun preferredYouTubeVariant(
                     0
                 }
             }
-        val bestHdReady = eligible
+        val bestHdReady = candidatePool
             .filter { !it.videoOnly && it.height >= 720 }
             .maxWithOrNull(instantComparator)
         if (bestHdReady != null) return bestHdReady
@@ -1873,6 +1919,6 @@ internal fun preferredYouTubeVariant(
         .thenBy { if (!it.videoOnly) 1 else 0 }
         .thenBy { if (it.isAvc) 1 else 0 }
         .thenBy { if (it.mimeType?.contains("mp4", ignoreCase = true) == true) 1 else 0 }
-    return eligible.maxWithOrNull(comparator)
+    return candidatePool.maxWithOrNull(comparator)
         ?: variants.minByOrNull { it.height }
 }

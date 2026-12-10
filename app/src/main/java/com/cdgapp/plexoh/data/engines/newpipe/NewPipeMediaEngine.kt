@@ -151,7 +151,8 @@ data class YouTubeVideoVariant(
     val videoOnly: Boolean = false,
     val mimeType: String? = null,
     val isAvc: Boolean = false,
-    val videoOnlyUrl: String? = null
+    val videoOnlyUrl: String? = null,
+    val videoOnlyIsAvc: Boolean = isAvc
 ) {
     val resolutionLabel: String
         get() = "${height}p"
@@ -881,11 +882,23 @@ class NewPipeMediaEngine @Inject constructor(
         val info = StreamInfo.getInfo(videoUrl)
         val streams = (info.videoStreams + info.videoOnlyStreams).filter { isDirectHttpStream(it) }
         val eligibleStreams = streams.filter { NewPipeDownloadPolicy.effectiveVideoHeight(it) in 1..maxPlayerHeight }
-        val preferredStream = compareBy<VideoStream> { NewPipeDownloadPolicy.effectiveVideoHeight(it) }
-            .thenBy { playbackCodecPriority(it.codec, it.format == MediaFormat.MPEG_4) }
-            .thenBy { if (it.format == MediaFormat.MPEG_4) 1 else 0 }
-            .thenBy { if (!it.isVideoOnly) 1 else 0 }
-            .thenBy { it.bitrate }
+        val preferredStream = if (preferAvc) {
+            compareBy<VideoStream> {
+                val h = NewPipeDownloadPolicy.effectiveVideoHeight(it)
+                if (isH264Codec(it.codec) && h >= 360) 1 else 0
+            }
+                .thenBy { NewPipeDownloadPolicy.effectiveVideoHeight(it) }
+                .thenBy { playbackCodecPriority(it.codec, it.format == MediaFormat.MPEG_4) }
+                .thenBy { if (it.format == MediaFormat.MPEG_4) 1 else 0 }
+                .thenBy { if (!it.isVideoOnly) 1 else 0 }
+                .thenBy { it.bitrate }
+        } else {
+            compareBy<VideoStream> { NewPipeDownloadPolicy.effectiveVideoHeight(it) }
+                .thenBy { playbackCodecPriority(it.codec, it.format == MediaFormat.MPEG_4) }
+                .thenBy { if (it.format == MediaFormat.MPEG_4) 1 else 0 }
+                .thenBy { if (!it.isVideoOnly) 1 else 0 }
+                .thenBy { it.bitrate }
+        }
         val video = eligibleStreams.maxWithOrNull(preferredStream)
             ?: streams.maxWithOrNull(preferredStream)
         val hlsFallbackUrl = info.hlsUrl?.takeIf {
@@ -908,13 +921,20 @@ class NewPipeMediaEngine @Inject constructor(
             }
             .sortedByDescending { (chosen, _) -> NewPipeDownloadPolicy.effectiveVideoHeight(chosen) }
             .map { (chosen, bestVideoOnly) ->
+                val chosenIsAvc = isH264Codec(chosen.codec)
+                val videoOnlyIsAvc = if (chosen.isVideoOnly) {
+                    chosenIsAvc
+                } else {
+                    bestVideoOnly?.let { isH264Codec(it.codec) } ?: false
+                }
                 YouTubeVideoVariant(
                     videoUrl = chosen.content,
                     height = NewPipeDownloadPolicy.effectiveVideoHeight(chosen),
                     videoOnly = chosen.isVideoOnly,
                     mimeType = chosen.format?.mimeType,
-                    isAvc = isH264Codec(chosen.codec),
-                    videoOnlyUrl = if (chosen.isVideoOnly) chosen.content else bestVideoOnly?.content
+                    isAvc = chosenIsAvc,
+                    videoOnlyUrl = if (chosen.isVideoOnly) chosen.content else bestVideoOnly?.content,
+                    videoOnlyIsAvc = videoOnlyIsAvc
                 )
             }
         val subtitles = info.subtitles.orEmpty()
@@ -943,15 +963,18 @@ class NewPipeMediaEngine @Inject constructor(
         ).take(20)
         val hasHdMuxedVariant = variants.any { !it.videoOnly && it.height >= 720 }
         val resolvedVariants = if (hlsFallbackUrl != null && !hasHdMuxedVariant) {
-            val fallbackAdaptiveUrl = variants.firstOrNull { it.height >= 720 }?.videoOnlyUrl
-                ?: variants.firstOrNull()?.videoOnlyUrl
+            val fallbackAdaptiveVariant = variants.firstOrNull { it.height >= 720 && it.videoOnlyUrl != null && it.videoOnlyIsAvc }
+                ?: variants.firstOrNull { it.videoOnlyUrl != null && it.videoOnlyIsAvc }
+                ?: variants.firstOrNull { it.height >= 720 && it.videoOnlyUrl != null }
+                ?: variants.firstOrNull { it.videoOnlyUrl != null }
             (variants + YouTubeVideoVariant(
                 videoUrl = hlsFallbackUrl,
                 height = 720,
                 videoOnly = false,
                 mimeType = "application/x-mpegURL",
                 isAvc = true,
-                videoOnlyUrl = fallbackAdaptiveUrl
+                videoOnlyUrl = fallbackAdaptiveVariant?.videoOnlyUrl,
+                videoOnlyIsAvc = fallbackAdaptiveVariant?.videoOnlyIsAvc ?: false
             )).sortedByDescending { it.height }
         } else {
             variants
@@ -1141,11 +1164,20 @@ class NewPipeMediaEngine @Inject constructor(
             return existing
         }
 
-        val ytComparator = compareBy<YtVideoCandidate> { it.height }
-            .thenBy { it.codecPriority }
-            .thenBy { if (it.ext == "mp4") 1 else 0 }
-            .thenBy { if (!it.videoOnly) 1 else 0 }
-            .thenBy { it.bitrate }
+        val ytComparator = if (preferAvc) {
+            compareBy<YtVideoCandidate> { if (it.isAvc && it.height >= 360) 1 else 0 }
+                .thenBy { it.height }
+                .thenBy { it.codecPriority }
+                .thenBy { if (it.ext == "mp4") 1 else 0 }
+                .thenBy { if (!it.videoOnly) 1 else 0 }
+                .thenBy { it.bitrate }
+        } else {
+            compareBy<YtVideoCandidate> { it.height }
+                .thenBy { it.codecPriority }
+                .thenBy { if (it.ext == "mp4") 1 else 0 }
+                .thenBy { if (!it.videoOnly) 1 else 0 }
+                .thenBy { it.bitrate }
+        }
 
         val ytVariants = videoCandidates
             .groupBy { it.height }
@@ -1159,7 +1191,8 @@ class NewPipeMediaEngine @Inject constructor(
                     videoOnly = chosen.videoOnly,
                     mimeType = chosen.mimeType,
                     isAvc = chosen.isAvc,
-                    videoOnlyUrl = if (chosen.videoOnly) chosen.url else bestVideoOnly?.url
+                    videoOnlyUrl = if (chosen.videoOnly) chosen.url else bestVideoOnly?.url,
+                    videoOnlyIsAvc = if (chosen.videoOnly) chosen.isAvc else bestVideoOnly?.isAvc ?: false
                 )
             }
             .sortedByDescending { it.height }

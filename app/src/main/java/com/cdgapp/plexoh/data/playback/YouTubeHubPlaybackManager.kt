@@ -26,6 +26,7 @@ import androidx.core.content.ContextCompat
 import com.cdgapp.plexoh.data.engines.newpipe.ShortVideoItem
 import com.cdgapp.plexoh.data.engines.newpipe.YouTubeSubtitleTrack
 import com.cdgapp.plexoh.data.diagnostics.DiagnosticLogger
+import com.cdgapp.plexoh.data.preferences.PlexohPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import com.cdgapp.plexoh.domain.model.SponsorSegment
 import javax.inject.Inject
@@ -90,7 +91,8 @@ data class YouTubeHubPlaybackState(
 class YouTubeHubPlaybackManager @Inject constructor(
     @ApplicationContext private val context: Context,
     mediaCache: PlexohMediaCache,
-    private val coordinationBus: PlaybackCoordinationBus
+    private val coordinationBus: PlaybackCoordinationBus,
+    private val preferences: PlexohPreferences
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val mediaSourceFactory = DefaultMediaSourceFactory(
@@ -111,6 +113,12 @@ class YouTubeHubPlaybackManager @Inject constructor(
     @Volatile
     private var currentPreloadIndex: Int = 0
 
+    private val _forceAvcInSession = MutableStateFlow(false)
+    val forceAvcInSession: StateFlow<Boolean> = _forceAvcInSession.asStateFlow()
+
+    fun shouldPreferAvc(): Boolean =
+        _forceAvcInSession.value || preferences.state.value.preferAvcCompatibility
+
     private data class TrackedPreloadEntry(
         val key: String,
         val sourceUrl: String,
@@ -127,10 +135,11 @@ class YouTubeHubPlaybackManager @Inject constructor(
 
         val trackSelectorFactory: TrackSelector.Factory = TrackSelector.Factory { ctx ->
             DefaultTrackSelector(ctx).apply {
-                parameters = configureSubtitleParameters(
+                parameters = configureTrackParameters(
                     builder = buildUponParameters(),
                     enabled = subtitlesEnabledDesired,
-                    preferredLanguages = preferredSubtitleLanguagesDesired
+                    preferredLanguages = preferredSubtitleLanguagesDesired,
+                    preferAvc = shouldPreferAvc()
                 ).build()
             }
         }
@@ -207,6 +216,9 @@ class YouTubeHubPlaybackManager @Inject constructor(
     private var fallbackAvcIsVideoOnly: Boolean = false
 
     @Volatile
+    private var fallbackAvcAudioUrl: String? = null
+
+    @Volatile
     private var attemptedAvcFallbackForUrl: String? = null
 
     @Volatile
@@ -214,6 +226,12 @@ class YouTubeHubPlaybackManager @Inject constructor(
 
     @Volatile
     private var networkRetryJob: Job? = null
+
+    @Volatile
+    private var surfaceRetryCountForUrl: Int = 0
+
+    @Volatile
+    private var surfaceRetryJob: Job? = null
 
     val player: ExoPlayer
         get() = synchronized(playerLock) {
@@ -259,6 +277,7 @@ class YouTubeHubPlaybackManager @Inject constructor(
 
                     override fun onRenderedFirstFrame() {
                         networkRetryCountForUrl = 0
+                        surfaceRetryCountForUrl = 0
                         _state.update { it.copy(firstFrameRenderedForUrl = it.nowPlaying?.sourceUrl) }
                     }
 
@@ -277,6 +296,9 @@ class YouTubeHubPlaybackManager @Inject constructor(
                             error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
                             error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
                             error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+                        if (isCodecError) {
+                            markSessionAvcFallbackActive()
+                        }
                         val item = lastPlaybackItem
                         val fallbackUrl = fallbackAvcUrl
                         if (isCodecError && item != null && !fallbackUrl.isNullOrBlank() &&
@@ -289,7 +311,11 @@ class YouTubeHubPlaybackManager @Inject constructor(
                                 error
                             )
                             val resumeMs = player.currentPosition.coerceAtLeast(0L)
-                            val fallbackAudio = if (fallbackAvcIsVideoOnly) lastAudioUrl else null
+                            val fallbackAudio = if (fallbackAvcIsVideoOnly) {
+                                fallbackAvcAudioUrl ?: lastAudioUrl
+                            } else {
+                                null
+                            }
                             playInternal(
                                 item = item,
                                 videoUrl = fallbackUrl,
@@ -304,15 +330,66 @@ class YouTubeHubPlaybackManager @Inject constructor(
                                 playbackSpeed = _state.value.playbackSpeed,
                                 fallbackAvcVideoUrl = null,
                                 fallbackAvcIsVideoOnly = false,
+                                fallbackAvcAudioUrl = null,
                                 resetNetworkRetry = true
                             )
+                            return
+                        }
+                        val currentVideoUrl = lastVideoUrl
+                        if (isSurfaceOrTransientCodecStateError(error) &&
+                            item != null &&
+                            !currentVideoUrl.isNullOrBlank() &&
+                            surfaceRetryCountForUrl < 2
+                        ) {
+                            val attempt = ++surfaceRetryCountForUrl
+                            val resumeMs = player.currentPosition.coerceAtLeast(0L)
+                            val useAvcFallback = !fallbackUrl.isNullOrBlank() &&
+                                attemptedAvcFallbackForUrl != item.sourceUrl
+                            if (useAvcFallback) {
+                                attemptedAvcFallbackForUrl = item.sourceUrl
+                                markSessionAvcFallbackActive()
+                            }
+                            val targetVideoUrl = if (useAvcFallback) requireNotNull(fallbackUrl) else currentVideoUrl
+                            val targetAudioUrl = if (useAvcFallback) {
+                                if (fallbackAvcIsVideoOnly) fallbackAvcAudioUrl ?: lastAudioUrl else null
+                            } else {
+                                lastAudioUrl
+                            }
+                            DiagnosticLogger.record(
+                                "YouTubeHub/Media3",
+                                "Fallo transitorio de superficie/codec (${error.errorCodeName}); recuperando intento $attempt/2",
+                                error
+                            )
+                            _state.update { it.copy(isBuffering = true, errorMessage = null) }
+                            surfaceRetryJob?.cancel()
+                            surfaceRetryJob = scope.launch {
+                                delay(120L * attempt)
+                                if (lastPlaybackItem?.sourceUrl == item.sourceUrl) {
+                                    playInternal(
+                                        item = item,
+                                        videoUrl = targetVideoUrl,
+                                        audioUrl = targetAudioUrl,
+                                        positionMillis = resumeMs,
+                                        repeatOne = lastRepeatOne,
+                                        subtitles = lastSubtitles,
+                                        enableSubtitles = _state.value.subtitlesEnabled,
+                                        preferredSubtitleLanguage = _state.value.activeSubtitleLanguage,
+                                        activeAudioTrackId = if (targetAudioUrl != null) lastAudioTrackId else null,
+                                        activeAudioTrackLabel = if (targetAudioUrl != null) lastAudioTrackLabel else null,
+                                        playbackSpeed = _state.value.playbackSpeed,
+                                        fallbackAvcVideoUrl = if (useAvcFallback) null else fallbackAvcUrl,
+                                        fallbackAvcIsVideoOnly = if (useAvcFallback) false else fallbackAvcIsVideoOnly,
+                                        fallbackAvcAudioUrl = if (useAvcFallback) null else fallbackAvcAudioUrl,
+                                        resetNetworkRetry = false
+                                    )
+                                }
+                            }
                             return
                         }
                         val isNetworkTimeoutError = error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                             error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ||
                             error.errorCode == PlaybackException.ERROR_CODE_IO_UNSPECIFIED
-                        val currentVideoUrl = lastVideoUrl
                         if (isNetworkTimeoutError && item != null && !currentVideoUrl.isNullOrBlank() &&
                             networkRetryCountForUrl < 2
                         ) {
@@ -342,6 +419,7 @@ class YouTubeHubPlaybackManager @Inject constructor(
                                         playbackSpeed = _state.value.playbackSpeed,
                                         fallbackAvcVideoUrl = fallbackAvcUrl,
                                         fallbackAvcIsVideoOnly = fallbackAvcIsVideoOnly,
+                                        fallbackAvcAudioUrl = fallbackAvcAudioUrl,
                                         resetNetworkRetry = false
                                     )
                                 }
@@ -417,7 +495,8 @@ class YouTubeHubPlaybackManager @Inject constructor(
         activeAudioTrackLabel: String? = _state.value.activeAudioTrackLabel,
         playbackSpeed: Float = _state.value.playbackSpeed,
         fallbackAvcVideoUrl: String? = null,
-        fallbackAvcIsVideoOnly: Boolean = false
+        fallbackAvcIsVideoOnly: Boolean = false,
+        fallbackAvcAudioUrl: String? = null
     ): Result<Unit> = playInternal(
         item = item,
         videoUrl = videoUrl,
@@ -432,6 +511,7 @@ class YouTubeHubPlaybackManager @Inject constructor(
         playbackSpeed = playbackSpeed,
         fallbackAvcVideoUrl = fallbackAvcVideoUrl,
         fallbackAvcIsVideoOnly = fallbackAvcIsVideoOnly,
+        fallbackAvcAudioUrl = fallbackAvcAudioUrl,
         resetNetworkRetry = true
     )
 
@@ -449,6 +529,7 @@ class YouTubeHubPlaybackManager @Inject constructor(
         playbackSpeed: Float,
         fallbackAvcVideoUrl: String?,
         fallbackAvcIsVideoOnly: Boolean,
+        fallbackAvcAudioUrl: String?,
         resetNetworkRetry: Boolean
     ): Result<Unit> {
         return try {
@@ -456,6 +537,8 @@ class YouTubeHubPlaybackManager @Inject constructor(
         if (resetNetworkRetry) {
             networkRetryJob?.cancel()
             networkRetryCountForUrl = 0
+            surfaceRetryJob?.cancel()
+            surfaceRetryCountForUrl = 0
         }
         val isSameVideo = lastPlaybackItem?.sourceUrl == item.sourceUrl
         if (!isSameVideo) {
@@ -476,6 +559,7 @@ class YouTubeHubPlaybackManager @Inject constructor(
         lastAudioTrackLabel = activeAudioTrackLabel
         fallbackAvcUrl = fallbackAvcVideoUrl
         this.fallbackAvcIsVideoOnly = fallbackAvcIsVideoOnly
+        this.fallbackAvcAudioUrl = fallbackAvcAudioUrl
         val clampedSpeed = playbackSpeed.coerceIn(0.25f, 3f)
         val resolvedSubLang = resolvePreferredSubtitleTag(subtitles, preferredSubtitleLanguage)
 
@@ -611,18 +695,25 @@ class YouTubeHubPlaybackManager @Inject constructor(
 
         val activePlayer = synchronized(playerLock) { playerInstance }
         val activeSelector = activePlayer?.trackSelector as? DefaultTrackSelector
+        val preferAvc = shouldPreferAvc()
         if (activeSelector != null) {
             activeSelector.setParameters(
-                configureSubtitleParameters(
+                configureTrackParameters(
                     builder = activeSelector.buildUponParameters(),
                     enabled = enabled,
-                    preferredLanguages = preferredSubtitleLanguagesDesired
+                    preferredLanguages = preferredSubtitleLanguagesDesired,
+                    preferAvc = preferAvc
                 )
             )
         } else if (activePlayer != null) {
             val builder = activePlayer.trackSelectionParameters.buildUpon()
                 .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabled)
                 .setSelectUndeterminedTextLanguage(enabled)
+            if (preferAvc) {
+                builder.setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+            } else {
+                builder.setPreferredVideoMimeType(null)
+            }
             if (enabled) {
                 builder.setPreferredTextLanguages(*preferredLanguages.toTypedArray())
             } else {
@@ -638,14 +729,73 @@ class YouTubeHubPlaybackManager @Inject constructor(
         }
     }
 
-    private fun configureSubtitleParameters(
+    private fun markSessionAvcFallbackActive() {
+        if (!_forceAvcInSession.value) {
+            _forceAvcInSession.value = true
+        }
+        applyCodecPreferenceToActiveTrackSelector()
+    }
+
+    private fun applyCodecPreferenceToActiveTrackSelector() {
+        val activePlayer = synchronized(playerLock) { playerInstance } ?: return
+        val activeSelector = activePlayer.trackSelector as? DefaultTrackSelector
+        val preferAvc = shouldPreferAvc()
+        if (activeSelector != null) {
+            activeSelector.setParameters(
+                configureTrackParameters(
+                    builder = activeSelector.buildUponParameters(),
+                    enabled = subtitlesEnabledDesired,
+                    preferredLanguages = preferredSubtitleLanguagesDesired,
+                    preferAvc = preferAvc
+                )
+            )
+        } else {
+            val builder = activePlayer.trackSelectionParameters.buildUpon()
+            if (preferAvc) {
+                builder.setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+            } else {
+                builder.setPreferredVideoMimeType(null)
+            }
+            activePlayer.trackSelectionParameters = builder.build()
+        }
+    }
+
+    private fun isSurfaceOrTransientCodecStateError(error: PlaybackException): Boolean {
+        var cause: Throwable? = error.cause
+        var depth = 0
+        while (cause != null && depth < 8) {
+            if (cause is IllegalStateException) {
+                val stackHasCodecOrSurface = cause.stackTrace.any { frame ->
+                    val cls = frame.className
+                    val m = frame.methodName
+                    cls.contains("MediaCodec", ignoreCase = true) ||
+                        m.contains("setOutputSurface", ignoreCase = true) ||
+                        m.contains("native_setSurface", ignoreCase = true)
+                }
+                if (stackHasCodecOrSurface || error.errorCode == PlaybackException.ERROR_CODE_UNSPECIFIED) {
+                    return true
+                }
+            }
+            cause = cause.cause
+            depth++
+        }
+        return false
+    }
+
+    private fun configureTrackParameters(
         builder: DefaultTrackSelector.Parameters.Builder,
         enabled: Boolean,
-        preferredLanguages: List<String>
+        preferredLanguages: List<String>,
+        preferAvc: Boolean
     ): DefaultTrackSelector.Parameters.Builder {
         builder
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !enabled)
             .setSelectUndeterminedTextLanguage(enabled)
+        if (preferAvc) {
+            builder.setPreferredVideoMimeType(MimeTypes.VIDEO_H264)
+        } else {
+            builder.setPreferredVideoMimeType(null)
+        }
         if (enabled) {
             val langs = (preferredLanguages + listOf("es", "en")).distinct()
             builder.setPreferredTextLanguages(*langs.toTypedArray())
@@ -869,6 +1019,8 @@ class YouTubeHubPlaybackManager @Inject constructor(
     fun clearNowPlaying() {
         networkRetryJob?.cancel()
         networkRetryCountForUrl = 0
+        surfaceRetryJob?.cancel()
+        surfaceRetryCountForUrl = 0
         playerInstance?.let { activePlayer ->
             activePlayer.pause()
             activePlayer.repeatMode = Player.REPEAT_MODE_OFF
@@ -880,6 +1032,7 @@ class YouTubeHubPlaybackManager @Inject constructor(
         lastAudioUrl = null
         fallbackAvcUrl = null
         fallbackAvcIsVideoOnly = false
+        fallbackAvcAudioUrl = null
         clearPreloadWindow()
         _state.value = YouTubeHubPlaybackState()
         runCatching {
@@ -894,6 +1047,7 @@ class YouTubeHubPlaybackManager @Inject constructor(
 
     fun release() {
         networkRetryJob?.cancel()
+        surfaceRetryJob?.cancel()
         val (releasedPlayer, releasedHolder) = synchronized(playerLock) {
             val p = playerInstance.also { playerInstance = null }
             val h = preloadHolder.also { preloadHolder = null }
