@@ -22,7 +22,7 @@ jobs:
       - name: Dar permisos a Gradle
         run: chmod +x gradlew
 
-      - name: Compilar APK Debug
+      - name: Compilar APK Plexoh Pruebas
         run: ./gradlew assembleDebug
 
       - name: Guardar APK generado
