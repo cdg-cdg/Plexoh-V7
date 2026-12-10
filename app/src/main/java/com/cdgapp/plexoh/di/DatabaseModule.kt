@@ -36,7 +36,8 @@ object DatabaseModule {
                 PlexohDatabase.MIGRATION_3_4,
                 PlexohDatabase.MIGRATION_4_5,
                 PlexohDatabase.MIGRATION_5_6,
-                PlexohDatabase.MIGRATION_6_7
+                PlexohDatabase.MIGRATION_6_7,
+                PlexohDatabase.MIGRATION_7_8
             )
             .build()
 

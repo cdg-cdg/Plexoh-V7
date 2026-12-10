@@ -6,10 +6,14 @@ import android.os.Environment
 import android.os.StatFs
 import androidx.room.withTransaction
 import androidx.work.*
+import coil.annotation.ExperimentalCoilApi
+import coil.imageLoader
+import coil.memory.MemoryCache
 import com.cdgapp.plexoh.data.local.*
 import com.cdgapp.plexoh.data.preferences.PlexohPreferences
 import com.cdgapp.plexoh.data.url.SocialUrlNormalizer
 import com.cdgapp.plexoh.data.worker.MediaDownloadWorker
+import com.cdgapp.plexoh.data.worker.VideoThumbnailExtractor
 import com.cdgapp.plexoh.domain.contracts.LibraryRepository
 import com.cdgapp.plexoh.domain.model.*
 import com.yausername.youtubedl_android.YoutubeDL
@@ -66,13 +70,15 @@ class RoomLibraryRepository @Inject constructor(
         format: MediaFormatOption,
         isBatch: Boolean,
         headers: Map<String, String>,
-        secondarySourceUrl: String?
+        secondarySourceUrl: String?,
+        thumbnailUrl: String?
     ) {
         val id = UUID.randomUUID().toString()
         val baseDir = resolvePlexohBaseDir()
+        val normalizedUrl = SocialUrlNormalizer.normalize(sourceUrl)
         val entity = DownloadItemEntity(
             id = id,
-            sourceUrl = SocialUrlNormalizer.normalize(sourceUrl),
+            sourceUrl = normalizedUrl,
             title = title,
             localFilePath = null,
             format = format.extension,
@@ -85,7 +91,9 @@ class RoomLibraryRepository @Inject constructor(
             outputDirectory = baseDir.absolutePath,
             headersJson = HeaderJsonCodec.encode(headers),
             secondarySourceUrl = secondarySourceUrl,
-            platform = SocialUrlNormalizer.detectPlatform(sourceUrl)
+            platform = SocialUrlNormalizer.detectPlatform(normalizedUrl),
+            thumbnailPath = thumbnailUrl?.takeIf { it.isNotBlank() },
+            canonicalMediaKey = SocialUrlNormalizer.extractCanonicalMediaKey(normalizedUrl)
         )
         repoScope.launch {
             downloadDao.upsert(entity)
@@ -93,8 +101,74 @@ class RoomLibraryRepository @Inject constructor(
         }
     }
 
-    override suspend fun findAlreadyDownloadedUrls(urls: List<String>): Set<String> =
-        urls.chunked(500).flatMap { downloadDao.findExistingOrQueuedUrls(it) }.toSet()
+    override suspend fun findAlreadyDownloadedUrls(urls: List<String>): Set<String> = withContext(Dispatchers.IO) {
+        if (urls.isEmpty()) return@withContext emptySet()
+        val normalizedInputs = urls.map { SocialUrlNormalizer.normalize(it) }.filter { it.isNotBlank() }
+        if (normalizedInputs.isEmpty()) return@withContext emptySet()
+
+        val matchedUrls = normalizedInputs.chunked(500)
+            .flatMap { downloadDao.findExistingOrQueuedUrls(it) }
+            .toHashSet()
+
+        val inputKeyPairs = normalizedInputs.mapNotNull { url ->
+            SocialUrlNormalizer.extractCanonicalMediaKey(url)?.let { key -> url to key }
+        }
+        val keys = inputKeyPairs.map { it.second }.distinct()
+        val matchedKeys = if (keys.isNotEmpty()) {
+            keys.chunked(500)
+                .flatMap { downloadDao.findExistingOrQueuedCanonicalKeys(it) }
+                .toHashSet()
+        } else {
+            hashSetOf()
+        }
+
+        // Legacy fallback for rows saved prior to canonicalMediaKey column
+        if (keys.any { it !in matchedKeys } || normalizedInputs.any { it !in matchedUrls }) {
+            val activeOrCompleted = downloadDao.getActiveOrCompletedSnapshot()
+            for (entity in activeOrCompleted) {
+                val entityNorm = SocialUrlNormalizer.normalize(entity.sourceUrl)
+                if (entityNorm in normalizedInputs) {
+                    matchedUrls.add(entityNorm)
+                }
+                val entityKey = entity.canonicalMediaKey
+                    ?: SocialUrlNormalizer.extractCanonicalMediaKey(entity.sourceUrl)
+                if (entityKey != null && entityKey in keys) {
+                    matchedKeys.add(entityKey)
+                }
+            }
+        }
+
+        val result = HashSet<String>(matchedUrls)
+        inputKeyPairs.forEach { (url, key) ->
+            if (key in matchedKeys) result.add(url)
+        }
+        result
+    }
+
+    override suspend fun findExistingDownloadOrQueueMatch(rawUrl: String): DuplicateMediaMatch? = withContext(Dispatchers.IO) {
+        val normalized = SocialUrlNormalizer.normalize(rawUrl)
+        if (normalized.isBlank()) return@withContext null
+        val canonicalKey = SocialUrlNormalizer.extractCanonicalMediaKey(normalized)
+        val directMatch = downloadDao.findActiveOrCompletedMatch(normalized, canonicalKey)
+        val matchedEntity = directMatch ?: downloadDao.getActiveOrCompletedSnapshot().firstOrNull { entity ->
+            val entityNorm = SocialUrlNormalizer.normalizeForDeduplication(entity.sourceUrl)
+            val inputDedup = SocialUrlNormalizer.normalizeForDeduplication(normalized)
+            val entityKey = entity.canonicalMediaKey
+                ?: SocialUrlNormalizer.extractCanonicalMediaKey(entity.sourceUrl)
+            entityNorm == inputDedup || (canonicalKey != null && entityKey == canonicalKey)
+        } ?: return@withContext null
+
+        val location = if (matchedEntity.status == MediaDownloadWorker.STATUS_COMPLETED) {
+            ExistingMediaLocation.LIBRARY_COMPLETED
+        } else {
+            ExistingMediaLocation.DOWNLOAD_QUEUE
+        }
+        DuplicateMediaMatch(
+            location = location,
+            title = matchedEntity.title,
+            normalizedUrl = matchedEntity.sourceUrl
+        )
+    }
 
     override suspend fun enqueueBulkBatch(
         folderName: String,
@@ -105,7 +179,10 @@ class RoomLibraryRepository @Inject constructor(
         itemTitles: Map<String, String>,
         itemThumbnails: Map<String, String?>
     ): BulkEnqueueResult = database.withTransaction {
-        val normalizedUrls = rawUrls.map { SocialUrlNormalizer.normalize(it) }.filter { it.isNotBlank() }.distinct()
+        val normalizedUrls = rawUrls
+            .map { SocialUrlNormalizer.normalize(it) }
+            .filter { it.isNotBlank() }
+            .distinctBy { SocialUrlNormalizer.extractCanonicalMediaKey(it) ?: SocialUrlNormalizer.normalizeForDeduplication(it) }
         val existingCompleted = findAlreadyDownloadedUrls(normalizedUrls)
         val newUrls = normalizedUrls.filterNot { it in existingCompleted }
 
@@ -143,7 +220,8 @@ class RoomLibraryRepository @Inject constructor(
                     batchId = batchId,
                     outputDirectory = batchDir.absolutePath,
                     platform = SocialUrlNormalizer.detectPlatform(url),
-                    thumbnailPath = resolvedThumb
+                    thumbnailPath = resolvedThumb,
+                    canonicalMediaKey = SocialUrlNormalizer.extractCanonicalMediaKey(url)
                 )
             }
             downloadDao.upsertAll(items)
@@ -233,6 +311,98 @@ class RoomLibraryRepository @Inject constructor(
             isLowSpaceWarning = isLowSpace,
             freeSpaceBytes = freeSpaceBytes
         )
+    }
+
+    @OptIn(ExperimentalCoilApi::class)
+    override suspend fun regenerateThumbnails(onlyMissingOrBlack: Boolean): ThumbnailRegenerationResult =
+        withContext(Dispatchers.IO) {
+            val completed = downloadDao.getCompletedDownloadsSnapshot()
+            val thumbsDir = File(context.filesDir, "thumbnails").apply { mkdirs() }
+            val imageLoader = context.imageLoader
+
+            var scannedCount = 0
+            var regeneratedCount = 0
+            var skippedValidCount = 0
+            var failedCount = 0
+
+            val activeOrCompletedThumbs = downloadDao.getActiveOrCompletedSnapshot()
+                .mapNotNull { it.thumbnailPath?.removePrefix("file://")?.takeIf { path -> path.isNotBlank() } }
+                .toHashSet()
+
+            for (entity in completed) {
+                val category = resolveCategory(entity)
+                val ext = entity.format.trim().lowercase(Locale.US)
+                val isImage = entity.resolution.equals("IMG", ignoreCase = true) ||
+                    ext in setOf("jpg", "jpeg", "png", "webp", "gif", "bmp")
+                if (category == MediaCategory.AUDIO || isImage) continue
+
+                val localPath = entity.localFilePath?.trim().orEmpty()
+                if (!checkLocalFileExists(localPath)) continue
+
+                scannedCount++
+                val currentThumbClean = entity.thumbnailPath?.trim()?.removePrefix("file://")
+                val needsRegen = if (!onlyMissingOrBlack) {
+                    true
+                } else {
+                    currentThumbClean.isNullOrBlank() || VideoThumbnailExtractor.isImageFileMostlyBlack(currentThumbClean)
+                }
+
+                if (!needsRegen) {
+                    skippedValidCount++
+                    continue
+                }
+
+                val versionSuffix = "_r${System.currentTimeMillis()}"
+                val (_, newThumbPath) = VideoThumbnailExtractor.extractBestThumbnailFromVideo(
+                    context = context,
+                    videoPathOrUri = localPath,
+                    thumbsDir = thumbsDir,
+                    outputBaseName = entity.id,
+                    versionSuffix = versionSuffix
+                )
+
+                if (!newThumbPath.isNullOrBlank()) {
+                    if (!currentThumbClean.isNullOrBlank() && currentThumbClean != newThumbPath) {
+                        evictThumbnailCache(imageLoader, currentThumbClean)
+                        runCatching {
+                            val oldFile = File(currentThumbClean)
+                            if (oldFile.isFile && oldFile.parentFile == thumbsDir) {
+                                oldFile.delete()
+                            }
+                        }
+                        activeOrCompletedThumbs.remove(currentThumbClean)
+                    }
+                    activeOrCompletedThumbs.add(newThumbPath)
+                    downloadDao.updateThumbnailPath(entity.id, newThumbPath)
+                    evictThumbnailCache(imageLoader, newThumbPath)
+                    regeneratedCount++
+                } else {
+                    failedCount++
+                }
+            }
+
+            // Clean orphaned thumbnails left in filesDir/thumbnails
+            thumbsDir.listFiles()?.forEach { file ->
+                if (file.isFile && file.absolutePath !in activeOrCompletedThumbs) {
+                    runCatching { file.delete() }
+                }
+            }
+
+            ThumbnailRegenerationResult(
+                scannedCount = scannedCount,
+                regeneratedCount = regeneratedCount,
+                skippedValidCount = skippedValidCount,
+                failedCount = failedCount
+            )
+        }
+
+    @OptIn(ExperimentalCoilApi::class)
+    private fun evictThumbnailCache(imageLoader: coil.ImageLoader, rawPath: String) {
+        val candidates = listOf(rawPath, "file://$rawPath")
+        candidates.forEach { key ->
+            runCatching { imageLoader.memoryCache?.remove(MemoryCache.Key(key)) }
+            runCatching { imageLoader.diskCache?.remove(key) }
+        }
     }
 
     private fun checkLocalFileExists(path: String?): Boolean {

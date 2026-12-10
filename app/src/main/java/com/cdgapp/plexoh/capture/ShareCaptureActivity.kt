@@ -39,8 +39,12 @@ class ShareCaptureActivity : ComponentActivity() {
                 titleHint = subject
             )
             val msg = when {
+                res.addedCount > 0 && res.alreadyInLibraryCount > 0 ->
+                    "Guardado (+${res.addedCount}) • ${res.alreadyInLibraryCount} ya en Biblioteca/descargas"
                 res.addedCount > 0 ->
                     "Guardado en cola Plexoh • ${res.totalPendingCount} pendientes"
+                res.alreadyInLibraryCount > 0 ->
+                    "Ya está en tu Biblioteca o cola de descargas"
                 res.duplicateCount > 0 ->
                     "Ya estaba en cola Plexoh (${res.totalPendingCount} pendientes)"
                 else ->

@@ -169,6 +169,25 @@ data class StorageSyncResult(
     val freeSpaceBytes: Long = -1L
 )
 
+enum class ExistingMediaLocation {
+    LIBRARY_COMPLETED,
+    DOWNLOAD_QUEUE,
+    CAPTURE_QUEUE
+}
+
+data class DuplicateMediaMatch(
+    val location: ExistingMediaLocation,
+    val title: String,
+    val normalizedUrl: String
+)
+
+data class ThumbnailRegenerationResult(
+    val scannedCount: Int,
+    val regeneratedCount: Int,
+    val skippedValidCount: Int,
+    val failedCount: Int
+)
+
 enum class BulkQualityOption(val label: String, val tag: String, val height: Int?) {
     BEST("Mejor disponible", "BEST", null),
     P1080("Full HD (1080p)", "1080p", 1080),

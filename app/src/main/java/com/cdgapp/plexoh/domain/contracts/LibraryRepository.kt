@@ -6,9 +6,11 @@ import com.cdgapp.plexoh.domain.model.BulkBatchSummary
 import com.cdgapp.plexoh.domain.model.BulkEnqueueResult
 import com.cdgapp.plexoh.domain.model.BulkQualityOption
 import com.cdgapp.plexoh.domain.model.DownloadProgress
+import com.cdgapp.plexoh.domain.model.DuplicateMediaMatch
 import com.cdgapp.plexoh.domain.model.LibraryItem
 import com.cdgapp.plexoh.domain.model.MediaFormatOption
 import com.cdgapp.plexoh.domain.model.StorageSyncResult
+import com.cdgapp.plexoh.domain.model.ThumbnailRegenerationResult
 import kotlinx.coroutines.flow.StateFlow
 
 /**
@@ -25,7 +27,8 @@ interface LibraryRepository {
         format: MediaFormatOption,
         isBatch: Boolean = false,
         headers: Map<String, String> = emptyMap(),
-        secondarySourceUrl: String? = null
+        secondarySourceUrl: String? = null,
+        thumbnailUrl: String? = null
     )
 
     suspend fun enqueueBulkBatch(
@@ -39,6 +42,7 @@ interface LibraryRepository {
     ): BulkEnqueueResult
 
     suspend fun findAlreadyDownloadedUrls(urls: List<String>): Set<String>
+    suspend fun findExistingDownloadOrQueueMatch(rawUrl: String): DuplicateMediaMatch?
 
     fun retryBatchFailed(batchId: String)
     fun pauseDownload(downloadId: String)
@@ -46,4 +50,5 @@ interface LibraryRepository {
     fun retryDownloadWithAlternateEngine(downloadId: String)
     fun cancelDownload(downloadId: String)
     suspend fun verifyAndSyncLocalStorage(pruneMissing: Boolean = false): StorageSyncResult
+    suspend fun regenerateThumbnails(onlyMissingOrBlack: Boolean = true): ThumbnailRegenerationResult
 }

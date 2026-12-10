@@ -9,7 +9,8 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["sourceUrl"]),
         Index(value = ["batchId"]),
-        Index(value = ["status", "createdAtMillis"])
+        Index(value = ["status", "createdAtMillis"]),
+        Index(value = ["canonicalMediaKey"])
     ]
 )
 data class DownloadItemEntity(
@@ -35,7 +36,8 @@ data class DownloadItemEntity(
     val downloadedBytes: Long = 0L,
     val enginePreference: String? = null,
     val subtitlePath: String? = null,
-    val thumbnailPath: String? = null
+    val thumbnailPath: String? = null,
+    val canonicalMediaKey: String? = null
 )
 
 @Entity(tableName = "bulk_batches")
@@ -82,7 +84,10 @@ data class WatchLaterEntity(
 
 @Entity(
     tableName = "captured_links",
-    indices = [Index(value = ["normalizedUrl"], unique = true)]
+    indices = [
+        Index(value = ["normalizedUrl"], unique = true),
+        Index(value = ["canonicalMediaKey"])
+    ]
 )
 data class CapturedLinkEntity(
     @PrimaryKey val id: String,
@@ -99,7 +104,8 @@ data class CapturedLinkEntity(
     val maxQualityLabel: String? = null,
     val availableQualitiesJson: String? = null,
     val analysisStatus: String = "PENDING", // PENDING, ANALYZING, READY, FAILED
-    val analysisError: String? = null
+    val analysisError: String? = null,
+    val canonicalMediaKey: String? = null
 )
 
 @Entity(tableName = "browser_tabs")

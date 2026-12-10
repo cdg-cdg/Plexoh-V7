@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -53,6 +55,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,7 +75,10 @@ import coil.compose.AsyncImage
 import com.cdgapp.plexoh.data.playback.MusicPlaybackController
 import com.cdgapp.plexoh.data.playback.MusicPlaybackState
 import com.cdgapp.plexoh.data.playback.PlexohRepeatMode
+import com.cdgapp.plexoh.domain.model.AudioQualityFormat
+import com.cdgapp.plexoh.domain.model.MediaMetadata
 import com.cdgapp.plexoh.ui.theme.PlexohColors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -81,7 +87,8 @@ import kotlinx.coroutines.flow.map
 fun FullMusicPlayerSheet(
     state: MusicPlaybackState,
     controller: MusicPlaybackController,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onDownloadTrack: (MediaMetadata, AudioQualityFormat) -> Unit = { _, _ -> }
 ) {
     val track = state.currentTrack ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -89,6 +96,16 @@ fun FullMusicPlayerSheet(
     var showTimerMenu by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showEqualizer by remember { mutableStateOf(false) }
+    var downloadNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(downloadNotice) {
+        if (downloadNotice != null) {
+            delay(2500L)
+            downloadNotice = null
+        }
+    }
+
+    val isHiRes = state.sampleRateHz >= 48_000 && (state.isLossless || state.sampleRateHz >= 88_200)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -96,13 +113,27 @@ fun FullMusicPlayerSheet(
         containerColor = PlexohColors.Background,
         contentColor = PlexohColors.TextPrimary
     ) {
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp),
-            contentPadding = PaddingValues(bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            PlexohColors.ElectricCyanContainer.copy(alpha = if (state.isLossless) 0.36f else 0.20f),
+                            PlexohColors.Background,
+                            PlexohColors.Background
+                        )
+                    )
+                )
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp),
+                contentPadding = PaddingValues(bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -232,44 +263,113 @@ fun FullMusicPlayerSheet(
             }
 
             item {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(26.dp))
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    PlexohColors.ElectricCyanContainer.copy(alpha = 0.5f),
+                                    PlexohColors.ElectricCyanContainer.copy(alpha = 0.58f),
                                     PlexohColors.SurfaceCard
                                 )
                             )
                         )
-                        .border(1.dp, PlexohColors.BorderSubtle, RoundedCornerShape(24.dp))
-                        .padding(vertical = 20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!track.thumbnailUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = track.thumbnailUrl,
-                            contentDescription = track.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(216.dp)
-                                .clip(RoundedCornerShape(20.dp))
+                        .border(
+                            1.dp,
+                            if (state.isLossless) PlexohColors.ElectricCyan.copy(alpha = 0.45f) else PlexohColors.BorderSubtle,
+                            RoundedCornerShape(26.dp)
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(216.dp)
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(PlexohColors.SurfaceElevated),
-                            contentAlignment = Alignment.Center
-                        ) {
+                        .padding(vertical = 20.dp, horizontal = 16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(220.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(PlexohColors.SurfaceElevated)
+                            .border(
+                                1.5.dp,
+                                if (state.isPlaying || state.isLossless) {
+                                    PlexohColors.ElectricCyan.copy(alpha = 0.65f)
+                                } else {
+                                    PlexohColors.BorderSubtle
+                                },
+                                RoundedCornerShape(22.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!track.thumbnailUrl.isNullOrBlank()) {
+                            AsyncImage(
+                                model = track.thumbnailUrl,
+                                contentDescription = track.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
                             Icon(
                                 Icons.Rounded.MusicNote,
                                 contentDescription = null,
                                 tint = PlexohColors.ElectricCyan,
-                                modifier = Modifier.size(64.dp)
+                                modifier = Modifier.size(68.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isHiRes) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = PlexohColors.CyberViolet.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, PlexohColors.CyberViolet),
+                                modifier = Modifier.testTag("full_player_hires_badge")
+                            ) {
+                                Text(
+                                    text = "HI-RES",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PlexohColors.CyberViolet,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (state.isLossless) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = PlexohColors.ElectricCyanContainer,
+                                border = BorderStroke(1.dp, PlexohColors.ElectricCyan),
+                                modifier = Modifier.testTag("full_player_lossless_badge")
+                            ) {
+                                Text(
+                                    text = "LOSSLESS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PlexohColors.ElectricCyan,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        val specLabel = state.technicalSummaryLabel
+                            ?: track.codecOrFormatHint?.takeIf { it.isNotBlank() }
+                            ?: state.sourceKind.label
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = PlexohColors.SurfaceElevated,
+                            border = BorderStroke(1.dp, PlexohColors.BorderSubtle),
+                            modifier = Modifier.testTag("full_player_tech_badge")
+                        ) {
+                            Text(
+                                text = specLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (state.isLossless) PlexohColors.ElectricCyan else PlexohColors.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
@@ -350,6 +450,97 @@ fun FullMusicPlayerSheet(
                                     PlexohColors.TextPrimary
                                 }
                             )
+                        }
+                    }
+                }
+            }
+
+            if (!track.isLocalFile) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = PlexohColors.SurfaceCard,
+                        border = BorderStroke(1.dp, PlexohColors.BorderSubtle),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Download,
+                                        contentDescription = null,
+                                        tint = PlexohColors.ElectricCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Descargar con carátula y metadatos",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PlexohColors.TextPrimary
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    AudioQualityFormat.FLAC,
+                                    AudioQualityFormat.WAV,
+                                    AudioQualityFormat.MP3
+                                ).forEach { format ->
+                                    val isLosslessFormat = format != AudioQualityFormat.MP3
+                                    Surface(
+                                        onClick = {
+                                            onDownloadTrack(track, format)
+                                            downloadNotice = "Descargando en ${format.label} (${format.bitrateHint})"
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (isLosslessFormat) {
+                                            PlexohColors.ElectricCyanContainer.copy(alpha = 0.7f)
+                                        } else {
+                                            PlexohColors.SurfaceElevated
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isLosslessFormat) PlexohColors.ElectricCyan else PlexohColors.BorderSubtle
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(44.dp)
+                                            .testTag("full_player_download_${format.extension}")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text(
+                                                text = format.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isLosslessFormat) PlexohColors.ElectricCyan else PlexohColors.TextPrimary
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            AnimatedVisibility(visible = downloadNotice != null) {
+                                Text(
+                                    text = downloadNotice.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = PlexohColors.ElectricCyan
+                                )
+                            }
                         }
                     }
                 }
@@ -559,6 +750,7 @@ fun FullMusicPlayerSheet(
                     }
                 }
             }
+        }
         }
     }
 }

@@ -1,24 +1,29 @@
 package com.cdgapp.plexoh.ui.screens.home
 
+import androidx.annotation.OptIn
 import android.os.Environment
 import android.os.StatFs
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
 import com.cdgapp.plexoh.capture.CaptureQueueRepository
 import com.cdgapp.plexoh.data.local.FavoriteSiteDao
 import com.cdgapp.plexoh.data.local.FavoriteSiteEntity
 import com.cdgapp.plexoh.data.local.WatchLaterDao
 import com.cdgapp.plexoh.data.local.WatchLaterEntity
 import com.cdgapp.plexoh.data.playback.MusicPlaybackController
+import com.cdgapp.plexoh.data.playback.MusicPlaybackSourceKind
 import com.cdgapp.plexoh.data.playback.YouTubeHubPlaybackManager
 import com.cdgapp.plexoh.data.preferences.YouTubeHubSettings
 import com.cdgapp.plexoh.data.preferences.YouTubeHubSettingsStore
 import com.cdgapp.plexoh.data.preferences.PlexohPreferences
+import com.cdgapp.plexoh.data.url.SocialUrlNormalizer
 import com.cdgapp.plexoh.domain.contracts.LibraryRepository
 import com.cdgapp.plexoh.domain.contracts.MediaExtractorEngine
 import com.cdgapp.plexoh.domain.contracts.ScreencastProvider
 import com.cdgapp.plexoh.domain.contracts.ShieldFilterProvider
 import com.cdgapp.plexoh.domain.model.*
+import com.cdgapp.plexoh.ui.screens.library.LibraryFilterHelpers
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import java.util.UUID
@@ -27,6 +32,7 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
+import okhttp3.OkHttpClient
 
 data class SystemStatusInfo(
     val freeStorageGb: Double = 0.0,
@@ -39,6 +45,7 @@ data class HomeUiState(
     val searchInput: String = "",
     val clipboardUrl: String? = null,
     val clipboardMetadata: MediaMetadata? = null,
+    val clipboardDuplicateMatch: DuplicateMediaMatch? = null,
     val isAnalyzingClipboard: Boolean = false,
     val clipboardMaxQualityLabel: String? = null,
     val isAnalyzing: Boolean = false,
@@ -74,6 +81,7 @@ class HomeViewModel @Inject constructor(
     private val favoriteSiteDao: FavoriteSiteDao,
     private val watchLaterDao: WatchLaterDao,
     private val captureQueueRepository: CaptureQueueRepository,
+    private val okHttpClient: OkHttpClient,
     val musicPlaybackController: MusicPlaybackController,
     val youtubeHubPlaybackManager: YouTubeHubPlaybackManager,
     youtubeHubSettingsStore: YouTubeHubSettingsStore
@@ -87,6 +95,9 @@ class HomeViewModel @Inject constructor(
 
     val activeDownloads: StateFlow<List<DownloadProgress>> = libraryRepository.activeDownloads
     val completedItems: StateFlow<List<LibraryItem>> = libraryRepository.completedItems
+    val localMusicItems: StateFlow<List<LibraryItem>> = libraryRepository.completedItems
+        .map { items -> items.filter(LibraryFilterHelpers::isAudioItem) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val youtubeHubSettings: StateFlow<YouTubeHubSettings> = youtubeHubSettingsStore.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), YouTubeHubSettings())
 
@@ -224,6 +235,7 @@ class HomeViewModel @Inject constructor(
                 it.copy(
                     clipboardUrl = null,
                     clipboardMetadata = null,
+                    clipboardDuplicateMatch = null,
                     clipboardMaxQualityLabel = null,
                     isAnalyzingClipboard = false
                 )
@@ -231,7 +243,9 @@ class HomeViewModel @Inject constructor(
             return
         }
         _uiState.update { it.copy(clipboardUrl = detectedUrl) }
-        if (detectedUrl == lastAnalyzedClipboardUrl && _uiState.value.clipboardMetadata != null) {
+        if (detectedUrl == lastAnalyzedClipboardUrl &&
+            (_uiState.value.clipboardMetadata != null || _uiState.value.clipboardDuplicateMatch != null)
+        ) {
             return
         }
         lastAnalyzedClipboardUrl = detectedUrl
@@ -242,10 +256,34 @@ class HomeViewModel @Inject constructor(
                 it.copy(
                     isAnalyzingClipboard = true,
                     clipboardMetadata = null,
+                    clipboardDuplicateMatch = null,
                     clipboardMaxQualityLabel = null
                 )
             }
-            mediaExtractorEngine.extractMetadata(detectedUrl)
+            val resolvedUrl = if (SocialUrlNormalizer.isShortShareRedirectCandidate(detectedUrl)) {
+                SocialUrlNormalizer.resolveShortShareUrl(detectedUrl, okHttpClient)
+            } else {
+                detectedUrl
+            }
+            val duplicate = libraryRepository.findExistingDownloadOrQueueMatch(resolvedUrl)
+                ?: captureQueueRepository.findDuplicateInCaptureQueue(resolvedUrl)
+            if (duplicate != null) {
+                _uiState.update {
+                    if (it.clipboardUrl == detectedUrl) {
+                        it.copy(
+                            isAnalyzingClipboard = false,
+                            clipboardMetadata = null,
+                            clipboardDuplicateMatch = duplicate,
+                            clipboardMaxQualityLabel = null
+                        )
+                    } else {
+                        it
+                    }
+                }
+                return@launch
+            }
+
+            mediaExtractorEngine.extractMetadata(resolvedUrl)
                 .onSuccess { meta ->
                     val maxQ = meta.videoOptions.maxByOrNull { opt ->
                         DIGITS_REGEX.find(opt.resolution ?: opt.label)?.value?.toIntOrNull() ?: 0
@@ -255,6 +293,7 @@ class HomeViewModel @Inject constructor(
                             it.copy(
                                 isAnalyzingClipboard = false,
                                 clipboardMetadata = meta,
+                                clipboardDuplicateMatch = null,
                                 clipboardMaxQualityLabel = maxQ
                             )
                         } else {
@@ -271,6 +310,11 @@ class HomeViewModel @Inject constructor(
     }
 
     fun openClipboardQualityPicker() {
+        val duplicate = _uiState.value.clipboardDuplicateMatch
+        if (duplicate != null) {
+            _uiState.update { it.copy(feedbackMessage = formatDuplicateMessage(duplicate)) }
+            return
+        }
         val cached = _uiState.value.clipboardMetadata
         val url = _uiState.value.clipboardUrl.orEmpty()
         if (cached != null) {
@@ -281,6 +325,11 @@ class HomeViewModel @Inject constructor(
     }
 
     fun downloadClipboardBestNow() {
+        val duplicate = _uiState.value.clipboardDuplicateMatch
+        if (duplicate != null) {
+            _uiState.update { it.copy(feedbackMessage = formatDuplicateMessage(duplicate)) }
+            return
+        }
         val url = _uiState.value.clipboardUrl.orEmpty()
         if (url.isBlank()) return
         val cached = _uiState.value.clipboardMetadata
@@ -300,18 +349,36 @@ class HomeViewModel @Inject constructor(
             libraryRepository.enqueueDownload(cached.sourceUrl, cached.title, bestOption)
             _uiState.update { it.copy(feedbackMessage = "Descargando ${cached.title} (${bestOption.label})") }
         } else {
-            val quickBest = MediaFormatOption(
-                id = "clipboard_best",
-                label = "Mejor disponible (MP4)",
-                extension = "mp4",
-                category = MediaCategory.VIDEO,
-                resolution = "BEST",
-                estimatedSizeBytes = 0L,
-                estimatedSizeLabel = "Máxima",
-                requiresMuxing = true
-            )
-            libraryRepository.enqueueDownload(url, "Video del portapapeles", quickBest)
-            _uiState.update { it.copy(feedbackMessage = "Iniciando descarga en calidad máxima") }
+            viewModelScope.launch {
+                val resolvedUrl = if (SocialUrlNormalizer.isShortShareRedirectCandidate(url)) {
+                    SocialUrlNormalizer.resolveShortShareUrl(url, okHttpClient)
+                } else {
+                    SocialUrlNormalizer.normalize(url)
+                }
+                val match = libraryRepository.findExistingDownloadOrQueueMatch(resolvedUrl)
+                    ?: captureQueueRepository.findDuplicateInCaptureQueue(resolvedUrl)
+                if (match != null) {
+                    _uiState.update {
+                        it.copy(
+                            clipboardDuplicateMatch = match,
+                            feedbackMessage = formatDuplicateMessage(match)
+                        )
+                    }
+                    return@launch
+                }
+                val quickBest = MediaFormatOption(
+                    id = "clipboard_best",
+                    label = "Mejor disponible (MP4)",
+                    extension = "mp4",
+                    category = MediaCategory.VIDEO,
+                    resolution = "BEST",
+                    estimatedSizeBytes = 0L,
+                    estimatedSizeLabel = "Máxima",
+                    requiresMuxing = true
+                )
+                libraryRepository.enqueueDownload(resolvedUrl, "Video del portapapeles", quickBest)
+                _uiState.update { it.copy(feedbackMessage = "Iniciando descarga en calidad máxima") }
+            }
         }
     }
 
@@ -325,9 +392,21 @@ class HomeViewModel @Inject constructor(
         _uiState.update { it.copy(isAnalyzing = true, extractedMetadata = null, feedbackMessage = null, isMusicFlow = fromMusicHub) }
         metadataExtractionJob = viewModelScope.launch {
             try {
-                mediaExtractorEngine.extractMetadata(candidate).fold(
+                val resolvedUrl = if (SocialUrlNormalizer.isShortShareRedirectCandidate(candidate)) {
+                    SocialUrlNormalizer.resolveShortShareUrl(candidate, okHttpClient)
+                } else {
+                    SocialUrlNormalizer.normalize(candidate)
+                }
+                val duplicate = libraryRepository.findExistingDownloadOrQueueMatch(resolvedUrl)
+                    ?: captureQueueRepository.findDuplicateInCaptureQueue(resolvedUrl)
+                if (duplicate != null) {
+                    _uiState.update { it.copy(feedbackMessage = formatDuplicateMessage(duplicate)) }
+                    return@launch
+                }
+
+                mediaExtractorEngine.extractMetadata(resolvedUrl).fold(
                     onSuccess = { metadata -> _uiState.update { it.copy(extractedMetadata = metadata) } },
-                    onFailure = { err -> 
+                    onFailure = { err ->
                         if (err !is kotlinx.coroutines.CancellationException) {
                             _uiState.update { it.copy(feedbackMessage = err.message ?: "Error al analizar") }
                         }
@@ -337,6 +416,12 @@ class HomeViewModel @Inject constructor(
                 _uiState.update { it.copy(isAnalyzing = false) }
             }
         }
+    }
+
+    private fun formatDuplicateMessage(match: DuplicateMediaMatch): String = when (match.location) {
+        ExistingMediaLocation.LIBRARY_COMPLETED -> "Ya descargado en Biblioteca: ${match.title}"
+        ExistingMediaLocation.DOWNLOAD_QUEUE -> "Ya está en cola de descarga: ${match.title}"
+        ExistingMediaLocation.CAPTURE_QUEUE -> "Ya está en tu Cola de Captura: ${match.title}"
     }
 
     fun searchMusic() {
@@ -467,7 +552,12 @@ class HomeViewModel @Inject constructor(
 
     fun enqueueFormat(metadata: MediaMetadata, option: MediaFormatOption) {
         metadataExtractionJob?.cancel()
-        libraryRepository.enqueueDownload(metadata.sourceUrl, metadata.title, option)
+        libraryRepository.enqueueDownload(
+            sourceUrl = metadata.sourceUrl,
+            title = metadata.title,
+            format = option,
+            thumbnailUrl = metadata.thumbnailUrl
+        )
         _uiState.update { it.copy(extractedMetadata = null, isAnalyzing = false, feedbackMessage = "Iniciado: ${option.label}") }
     }
 
@@ -484,9 +574,28 @@ class HomeViewModel @Inject constructor(
                 resolution = format.bitrateHint,
                 estimatedSizeBytes = 0L,
                 estimatedSizeLabel = "Audio"
-            )
+            ),
+            thumbnailUrl = metadata.thumbnailUrl
         )
         _uiState.update { it.copy(feedbackMessage = "Descargando ${metadata.title} en ${format.label}") }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun playLocalMusicItems(items: List<LibraryItem>, startIndex: Int = 0) {
+        if (items.isEmpty()) return
+        val tracks = items.map { it.toPlaybackMediaMetadata() }
+        val safeIndex = startIndex.coerceIn(0, tracks.lastIndex)
+        val sourceKind = if (tracks[safeIndex].isLocalFile) {
+            MusicPlaybackSourceKind.LOCAL_LIBRARY
+        } else {
+            MusicPlaybackSourceKind.ONLINE_STREAM
+        }
+        musicPlaybackController.playDirectQueue(
+            tracks = tracks,
+            index = safeIndex,
+            startPositionMillis = 0L,
+            sourceKind = sourceKind
+        )
     }
 
     fun toggleMusicSelection(metadata: MediaMetadata) {

@@ -64,4 +64,41 @@ class SocialUrlNormalizerTest {
             SocialUrlNormalizer.normalize("https://m.youtube.com/watch?v=_QY_QblgBn0&si=abc")
         )
     }
+
+    @Test
+    fun extractsCanonicalMediaKeysAcrossPlatformVariantsAndStripsExtraParams() {
+        val ytWatch = "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s&ab_channel=RickAstley&pp=ygU&cnvx=1"
+        val ytShortUrl = "https://youtu.be/dQw4w9WgXcQ?si=share123&t=10"
+        val ytShorts = "https://www.youtube.com/shorts/dQw4w9WgXcQ?feature=share"
+        val ytMusic = "https://music.youtube.com/watch?v=dQw4w9WgXcQ&si=music99"
+
+        assertEquals("yt:dQw4w9WgXcQ", SocialUrlNormalizer.extractCanonicalMediaKey(ytWatch))
+        assertEquals("yt:dQw4w9WgXcQ", SocialUrlNormalizer.extractCanonicalMediaKey(ytShortUrl))
+        assertEquals("yt:dQw4w9WgXcQ", SocialUrlNormalizer.extractCanonicalMediaKey(ytShorts))
+        assertEquals("yt:dQw4w9WgXcQ", SocialUrlNormalizer.extractCanonicalMediaKey(ytMusic))
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", SocialUrlNormalizer.normalizeForDeduplication(ytWatch))
+
+        assertEquals(
+            "ig:C9xyz123",
+            SocialUrlNormalizer.extractCanonicalMediaKey("https://m.instagram.com/reel/C9xyz123/?igsh=abc")
+        )
+        assertEquals(
+            "ig:C9xyz123",
+            SocialUrlNormalizer.extractCanonicalMediaKey("https://www.instagram.com/p/C9xyz123/?utm_source=ig_web")
+        )
+        assertEquals(
+            "tt:7345678901234567890",
+            SocialUrlNormalizer.extractCanonicalMediaKey("https://www.tiktok.com/@creator/video/7345678901234567890?is_from_webapp=1&sender_device=pc")
+        )
+        assertEquals(
+            "fb:987654321",
+            SocialUrlNormalizer.extractCanonicalMediaKey("https://m.facebook.com/watch/?v=987654321&mibextid=xyz")
+        )
+        assertEquals(
+            "fb:987654321",
+            SocialUrlNormalizer.extractCanonicalMediaKey("https://www.facebook.com/reel/987654321")
+        )
+        assertTrue(SocialUrlNormalizer.isShortShareRedirectCandidate("https://www.facebook.com/share/r/AbCdEf123/"))
+        assertTrue(SocialUrlNormalizer.isShortShareRedirectCandidate("https://fb.watch/abcd1234/"))
+    }
 }

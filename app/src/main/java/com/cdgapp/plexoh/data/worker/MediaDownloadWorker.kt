@@ -5,8 +5,6 @@ import android.app.NotificationManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.ServiceInfo
-import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -35,7 +33,6 @@ import com.cdgapp.plexoh.domain.model.YouTubeEnginePreference
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
 import java.io.File
-import java.io.FileOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.TimeoutCancellationException
@@ -293,42 +290,21 @@ class MediaDownloadWorker @AssistedInject constructor(
 
     private fun extractMediaMetadata(file: File): Pair<Long, String?> {
         val ext = file.extension.lowercase(java.util.Locale.ROOT)
+        val thumbsDir = File(appContext.filesDir, "thumbnails").apply { mkdirs() }
         if (ext in IMAGE_EXTENSIONS) {
             val thumbPath = runCatching {
-                val thumbsDir = File(appContext.filesDir, "thumbnails").apply { mkdirs() }
                 val thumbFile = File(thumbsDir, "thumb_${file.nameWithoutExtension}.$ext")
                 file.copyTo(thumbFile, overwrite = true)
                 thumbFile.absolutePath
             }.getOrNull()
             return 0L to thumbPath
         }
-        val retriever = MediaMetadataRetriever()
-        var duration = 0L
-        var thumbPath: String? = null
-        try {
-            retriever.setDataSource(file.absolutePath)
-            duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.div(1000) ?: 0L
-
-            // Extraer miniatura
-            val bitmap = retriever.getFrameAtTime(1000000) // 1 segundo
-            if (bitmap != null) {
-                try {
-                    val thumbsDir = File(appContext.filesDir, "thumbnails").apply { mkdirs() }
-                    val thumbFile = File(thumbsDir, "thumb_${file.nameWithoutExtension}.jpg")
-                    FileOutputStream(thumbFile).use { out ->
-                        bitmap.compress(Bitmap.CompressFormat.JPEG, 82, out)
-                    }
-                    thumbPath = thumbFile.absolutePath
-                } finally {
-                    bitmap.recycle()
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "No se pudieron leer los metadatos de ${file.absolutePath}", e)
-        } finally {
-            retriever.release()
-        }
-        return duration to thumbPath
+        return VideoThumbnailExtractor.extractBestThumbnailFromVideo(
+            context = appContext,
+            videoPathOrUri = file.absolutePath,
+            thumbsDir = thumbsDir,
+            outputBaseName = file.nameWithoutExtension
+        )
     }
 
     private suspend fun refreshBatchCounts(batchId: String?) {

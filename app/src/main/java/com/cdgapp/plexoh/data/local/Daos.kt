@@ -32,6 +32,21 @@ interface DownloadDao {
     )
     suspend fun findExistingOrQueuedUrls(urls: List<String>): List<String>
 
+    @Query(
+        "SELECT DISTINCT canonicalMediaKey FROM download_items WHERE status IN ('COMPLETED', 'QUEUED', 'DOWNLOADING') AND canonicalMediaKey IN (:keys)"
+    )
+    suspend fun findExistingOrQueuedCanonicalKeys(keys: List<String>): List<String>
+
+    @Query(
+        "SELECT * FROM download_items WHERE status IN ('COMPLETED', 'QUEUED', 'DOWNLOADING', 'PROCESSING') AND (sourceUrl = :normalizedUrl OR (:canonicalKey IS NOT NULL AND canonicalMediaKey = :canonicalKey)) LIMIT 1"
+    )
+    suspend fun findActiveOrCompletedMatch(normalizedUrl: String, canonicalKey: String?): DownloadItemEntity?
+
+    @Query(
+        "SELECT * FROM download_items WHERE status IN ('COMPLETED', 'QUEUED', 'DOWNLOADING', 'PROCESSING')"
+    )
+    suspend fun getActiveOrCompletedSnapshot(): List<DownloadItemEntity>
+
     @Query("SELECT * FROM download_items WHERE batchId = :batchId AND status = 'FAILED'")
     suspend fun getFailedItemsForBatch(batchId: String): List<DownloadItemEntity>
 
@@ -73,6 +88,9 @@ interface DownloadDao {
 
     @Query("UPDATE download_items SET subtitlePath = :subtitlePath WHERE id = :id")
     suspend fun updateSubtitlePath(id: String, subtitlePath: String?)
+
+    @Query("UPDATE download_items SET thumbnailPath = :thumbnailPath WHERE id = :id")
+    suspend fun updateThumbnailPath(id: String, thumbnailPath: String?)
 
     @Query("SELECT * FROM download_items WHERE status = 'COMPLETED'")
     suspend fun getCompletedDownloadsSnapshot(): List<DownloadItemEntity>
@@ -172,6 +190,11 @@ interface CapturedLinkDao {
 
     @Query("SELECT * FROM captured_links WHERE normalizedUrl = :normalizedUrl LIMIT 1")
     suspend fun findByNormalizedUrl(normalizedUrl: String): CapturedLinkEntity?
+
+    @Query(
+        "SELECT * FROM captured_links WHERE normalizedUrl = :normalizedUrl OR (:canonicalKey IS NOT NULL AND canonicalMediaKey = :canonicalKey) LIMIT 1"
+    )
+    suspend fun findByUrlOrCanonicalKey(normalizedUrl: String, canonicalKey: String?): CapturedLinkEntity?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(item: CapturedLinkEntity): Long

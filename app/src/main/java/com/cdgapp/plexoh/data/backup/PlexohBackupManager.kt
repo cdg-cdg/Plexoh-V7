@@ -11,6 +11,7 @@ import com.cdgapp.plexoh.data.local.ShieldAllowlistEntity
 import com.cdgapp.plexoh.data.local.WatchLaterDao
 import com.cdgapp.plexoh.data.local.WatchLaterEntity
 import com.cdgapp.plexoh.data.preferences.PlexohPreferences
+import com.cdgapp.plexoh.data.url.SocialUrlNormalizer
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.UUID
 import javax.inject.Inject
@@ -95,6 +96,7 @@ class PlexohBackupManager @Inject constructor(
                                     put("source", link.source)
                                     put("status", link.status)
                                     put("capturedAtMillis", link.capturedAtMillis)
+                                    put("canonicalMediaKey", link.canonicalMediaKey)
                                 }
                             )
                         }
@@ -194,7 +196,10 @@ class PlexohBackupManager @Inject constructor(
                         titleHint = obj.optString("titleHint").takeIf { it.isNotBlank() && it != "null" },
                         source = obj.optString("source", "CLIPBOARD"),
                         status = obj.optString("status", "PENDING"),
-                        capturedAtMillis = obj.optLong("capturedAtMillis", System.currentTimeMillis())
+                        capturedAtMillis = obj.optLong("capturedAtMillis", System.currentTimeMillis()),
+                        canonicalMediaKey = obj.optString("canonicalMediaKey")
+                            .takeIf { it.isNotBlank() && it != "null" }
+                            ?: SocialUrlNormalizer.extractCanonicalMediaKey(normalizedUrl)
                     )
                 }
                 if (links.isNotEmpty()) {

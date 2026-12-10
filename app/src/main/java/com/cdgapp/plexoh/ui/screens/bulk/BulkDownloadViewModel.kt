@@ -40,7 +40,8 @@ import okhttp3.Request
 enum class BulkLinkAccessStatus {
     CHECKING,
     PUBLIC_READY,
-    PRIVATE_AUTH_REQUIRED
+    PRIVATE_AUTH_REQUIRED,
+    ALREADY_IN_LIBRARY
 }
 
 data class BulkLinkAnalysis(
@@ -78,6 +79,9 @@ data class BulkDownloadUiState(
 
     val privateLinks: List<BulkLinkAnalysis>
         get() = linkAnalyses.filter { it.status == BulkLinkAccessStatus.PRIVATE_AUTH_REQUIRED }
+
+    val duplicateLinks: List<BulkLinkAnalysis>
+        get() = linkAnalyses.filter { it.status == BulkLinkAccessStatus.ALREADY_IN_LIBRARY }
 
     val checkingLinksCount: Int
         get() = linkAnalyses.count { it.status == BulkLinkAccessStatus.CHECKING }
@@ -272,8 +276,8 @@ class BulkDownloadViewModel @Inject constructor(
                 )
             }
 
-            val readyUrls = expansion.expandedUrls.filterNot(SocialUrlNormalizer::isExpandableYouTubeCollectionUrl)
-            if (readyUrls.isEmpty()) {
+            val rawReadyUrls = expansion.expandedUrls.filterNot(SocialUrlNormalizer::isExpandableYouTubeCollectionUrl)
+            if (rawReadyUrls.isEmpty()) {
                 _uiState.update {
                     it.copy(
                         isSubmitting = false,
@@ -284,6 +288,25 @@ class BulkDownloadViewModel @Inject constructor(
                 }
                 return@launch
             }
+
+            val resolvedPairs = withContext(Dispatchers.IO) {
+                val semaphore = Semaphore(4)
+                coroutineScope {
+                    rawReadyUrls.map { rawUrl ->
+                        async {
+                            semaphore.withPermit {
+                                val resolved = if (SocialUrlNormalizer.isShortShareRedirectCandidate(rawUrl)) {
+                                    SocialUrlNormalizer.resolveShortShareUrl(rawUrl, okHttpClient)
+                                } else {
+                                    rawUrl
+                                }
+                                rawUrl to resolved
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+            val readyUrls = resolvedPairs.map { it.second }
 
             val cleanFolderFromCollection = sanitizeFolderNameFromTxt(expansion.firstCollectionTitle)
             val currentFolder = snapshot.folderName.trim()
@@ -299,8 +322,22 @@ class BulkDownloadViewModel @Inject constructor(
                 snapshot.folderName
             }
 
-            val mergedTitles = snapshot.importedItemTitles + expansion.titles
-            val mergedThumbs = snapshot.importedItemThumbnails + expansion.thumbnails
+            val baseTitles = snapshot.importedItemTitles + expansion.titles
+            val baseThumbs = snapshot.importedItemThumbnails + expansion.thumbnails
+            val mergedTitles = LinkedHashMap<String, String>(baseTitles).apply {
+                resolvedPairs.forEach { (raw, resolved) ->
+                    if (raw != resolved && !containsKey(resolved)) {
+                        baseTitles[raw]?.let { put(resolved, it) }
+                    }
+                }
+            }
+            val mergedThumbs = LinkedHashMap<String, String?>(baseThumbs).apply {
+                resolvedPairs.forEach { (raw, resolved) ->
+                    if (raw != resolved && !containsKey(resolved)) {
+                        baseThumbs[raw]?.let { put(resolved, it) }
+                    }
+                }
+            }
             val result = libraryRepository.enqueueBulkBatch(
                 folderName = resolvedFolder,
                 rawUrls = readyUrls,
@@ -448,20 +485,56 @@ class BulkDownloadViewModel @Inject constructor(
         analysisJob = viewModelScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             val semaphore = Semaphore(4)
-            val results = withContext(Dispatchers.IO) {
-                coroutineScope {
-                    urls.map { url ->
+            val (resolvedByRaw, alreadyDownloadedResolved, results) = withContext(Dispatchers.IO) {
+                val resolvedMap = coroutineScope {
+                    urls.map { rawUrl ->
                         async {
                             semaphore.withPermit {
-                                analyzeSingleLink(url)
+                                val resolved = if (SocialUrlNormalizer.isShortShareRedirectCandidate(rawUrl)) {
+                                    SocialUrlNormalizer.resolveShortShareUrl(rawUrl, okHttpClient)
+                                } else {
+                                    rawUrl
+                                }
+                                rawUrl to resolved
+                            }
+                        }
+                    }.awaitAll().toMap()
+                }
+                val alreadyInDb = libraryRepository.findAlreadyDownloadedUrls(resolvedMap.values.distinct())
+                val analyzed = coroutineScope {
+                    urls.map { rawUrl ->
+                        async {
+                            val resolvedUrl = resolvedMap[rawUrl] ?: rawUrl
+                            if (resolvedUrl in alreadyInDb) {
+                                val platform = SocialUrlNormalizer.detectPlatform(resolvedUrl)
+                                BulkLinkAnalysis(
+                                    url = rawUrl,
+                                    platform = platform,
+                                    status = BulkLinkAccessStatus.ALREADY_IN_LIBRARY,
+                                    mediaKindLabel = guessMediaKindLabel(resolvedUrl, platform),
+                                    reason = "Ya está en tu Biblioteca o cola de descargas."
+                                )
+                            } else {
+                                semaphore.withPermit {
+                                    analyzeSingleLink(resolvedUrl).copy(url = rawUrl)
+                                }
                             }
                         }
                     }.awaitAll()
                 }
+                Triple(resolvedMap, alreadyInDb, analyzed)
             }
+            val duplicateRawUrls = urls.filter { rawUrl ->
+                val resolvedUrl = resolvedByRaw[rawUrl] ?: rawUrl
+                resolvedUrl in alreadyDownloadedResolved
+            }.toSet()
             _uiState.update { current ->
                 if (current.parsedUrls == urls) {
-                    current.copy(linkAnalyses = results, isAnalyzingLinks = false)
+                    current.copy(
+                        duplicateUrls = duplicateRawUrls,
+                        linkAnalyses = results,
+                        isAnalyzingLinks = false
+                    )
                 } else {
                     current
                 }

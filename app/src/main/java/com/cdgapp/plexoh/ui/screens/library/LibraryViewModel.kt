@@ -20,6 +20,7 @@ import com.cdgapp.plexoh.domain.model.MediaFormatOption
 import com.cdgapp.plexoh.domain.model.MediaMetadata
 import com.cdgapp.plexoh.domain.model.PlatformFilter
 import com.cdgapp.plexoh.domain.model.StorageSyncResult
+import com.cdgapp.plexoh.domain.model.ThumbnailRegenerationResult
 import com.cdgapp.plexoh.domain.model.WatchLaterItem
 import com.cdgapp.plexoh.domain.model.toPlaybackMediaMetadata
 import com.cdgapp.plexoh.security.BiometricAuthHelper
@@ -44,7 +45,7 @@ enum class LibraryFilterTab(val label: String, val category: MediaCategory?) {
     WATCH_LATER("Ver Después", null)
 }
 
-internal object LibraryFilterHelpers {
+object LibraryFilterHelpers {
     private val IMAGE_EXTENSIONS = setOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
     private val AUDIO_EXTENSIONS = setOf(".mp3", ".m4a", ".aac", ".flac", ".wav", ".ogg", ".opus", ".weba")
 
@@ -134,6 +135,12 @@ class LibraryViewModel @OptIn(UnstableApi::class) @Inject constructor(
     private val _isVerifyingStorage = MutableStateFlow(false)
     val isVerifyingStorage: StateFlow<Boolean> = _isVerifyingStorage.asStateFlow()
 
+    private val _thumbnailRegenResult = MutableStateFlow<ThumbnailRegenerationResult?>(null)
+    val thumbnailRegenResult: StateFlow<ThumbnailRegenerationResult?> = _thumbnailRegenResult.asStateFlow()
+
+    private val _isRegeneratingThumbnails = MutableStateFlow(false)
+    val isRegeneratingThumbnails: StateFlow<Boolean> = _isRegeneratingThumbnails.asStateFlow()
+
     fun selectTab(tab: LibraryFilterTab) {
         _selectedTab.value = tab
     }
@@ -180,6 +187,22 @@ class LibraryViewModel @OptIn(UnstableApi::class) @Inject constructor(
 
     fun dismissStorageSyncResult() {
         _storageSyncResult.value = null
+    }
+
+    fun regenerateThumbnails(onlyMissingOrBlack: Boolean = true) {
+        if (_isRegeneratingThumbnails.value) return
+        viewModelScope.launch {
+            _isRegeneratingThumbnails.value = true
+            try {
+                _thumbnailRegenResult.value = libraryRepository.regenerateThumbnails(onlyMissingOrBlack)
+            } finally {
+                _isRegeneratingThumbnails.value = false
+            }
+        }
+    }
+
+    fun dismissThumbnailRegenResult() {
+        _thumbnailRegenResult.value = null
     }
 
     fun unlockWithBiometric(activity: FragmentActivity, onError: (String) -> Unit) {

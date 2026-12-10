@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ShieldAllowlistEntity::class,
         YouTubeHistoryEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class PlexohDatabase : RoomDatabase() {
@@ -155,6 +155,15 @@ abstract class PlexohDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS index_download_items_status_createdAtMillis ON download_items(status, createdAtMillis)"
                 )
+            }
+        }
+
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE download_items ADD COLUMN canonicalMediaKey TEXT")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_download_items_canonicalMediaKey ON download_items(canonicalMediaKey)")
+                db.execSQL("ALTER TABLE captured_links ADD COLUMN canonicalMediaKey TEXT")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_captured_links_canonicalMediaKey ON captured_links(canonicalMediaKey)")
             }
         }
     }

@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DownloadForOffline
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storage
@@ -94,6 +95,8 @@ fun LibraryScreen(
     val biometricUnlocked by viewModel.biometricUnlocked.collectAsStateWithLifecycle()
     val storageSyncResult by viewModel.storageSyncResult.collectAsStateWithLifecycle()
     val isVerifyingStorage by viewModel.isVerifyingStorage.collectAsStateWithLifecycle()
+    val thumbnailRegenResult by viewModel.thumbnailRegenResult.collectAsStateWithLifecycle()
+    val isRegeneratingThumbnails by viewModel.isRegeneratingThumbnails.collectAsStateWithLifecycle()
 
     var playingItem by remember { mutableStateOf<LibraryItem?>(null) }
     var playingHeaders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -119,6 +122,17 @@ fun LibraryScreen(
                 uiScope.launch { snackbarHostState.showSnackbar(err) }
             }
         }
+    }
+
+    LaunchedEffect(thumbnailRegenResult) {
+        val res = thumbnailRegenResult ?: return@LaunchedEffect
+        val message = when {
+            res.scannedCount == 0 -> "No hay videos locales para revisar miniaturas."
+            res.regeneratedCount > 0 -> "Se regeneraron ${res.regeneratedCount} miniatura(s)."
+            res.failedCount > 0 -> "Revisados ${res.scannedCount} videos; ${res.failedCount} sin regenerar."
+            else -> "Todas las miniaturas (${res.skippedValidCount}) están correctas."
+        }
+        snackbarHostState.showSnackbar(message)
     }
 
     if (isLocked) {
@@ -281,31 +295,52 @@ fun LibraryScreen(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
                         text = "Biblioteca",
                         style = MaterialTheme.typography.headlineMedium,
                         color = PlexohColors.TextPrimary
                     )
-                    OutlinedButton(
-                        onClick = { viewModel.verifyStorage(pruneMissing = false) },
-                        enabled = !isVerifyingStorage,
-                        modifier = Modifier.testTag("library_verify_storage_btn"),
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, PlexohColors.BorderSubtle),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (isVerifyingStorage) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Rounded.Storage, null, tint = PlexohColors.ElectricCyan, modifier = Modifier.size(16.dp))
+                        OutlinedButton(
+                            onClick = { viewModel.verifyStorage(pruneMissing = false) },
+                            enabled = !isVerifyingStorage,
+                            modifier = Modifier.testTag("library_verify_storage_btn"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, PlexohColors.BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            if (isVerifyingStorage) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Rounded.Storage, null, tint = PlexohColors.ElectricCyan, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Verificar disco", style = MaterialTheme.typography.labelMedium)
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Verificar disco", style = MaterialTheme.typography.labelMedium)
+                        OutlinedButton(
+                            onClick = { viewModel.regenerateThumbnails(onlyMissingOrBlack = true) },
+                            enabled = !isRegeneratingThumbnails,
+                            modifier = Modifier.testTag("library_regenerate_thumbs_btn"),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, PlexohColors.BorderSubtle),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            if (isRegeneratingThumbnails) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Rounded.Image, null, tint = PlexohColors.ElectricCyan, modifier = Modifier.size(16.dp))
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Regenerar miniaturas", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
 
@@ -314,6 +349,14 @@ fun LibraryScreen(
                         result = syncResult,
                         onPruneMissing = { viewModel.verifyStorage(pruneMissing = true) },
                         onDismiss = viewModel::dismissStorageSyncResult
+                    )
+                }
+
+                thumbnailRegenResult?.let { regenResult ->
+                    ThumbnailRegenBanner(
+                        result = regenResult,
+                        onForceRegenerateAll = { viewModel.regenerateThumbnails(onlyMissingOrBlack = false) },
+                        onDismiss = viewModel::dismissThumbnailRegenResult
                     )
                 }
 

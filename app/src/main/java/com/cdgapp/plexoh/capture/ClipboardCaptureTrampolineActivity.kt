@@ -58,8 +58,12 @@ class ClipboardCaptureTrampolineActivity : ComponentActivity() {
             } else {
                 val res = captureQueueRepository.captureFromText(clipText, source = "CLIPBOARD")
                 val msg = when {
+                    res.addedCount > 0 && res.alreadyInLibraryCount > 0 ->
+                        "Capturado (+${res.addedCount}) • ${res.alreadyInLibraryCount} ya en Biblioteca/descargas"
                     res.addedCount > 0 ->
                         "Capturado (+${res.addedCount}) • ${res.totalPendingCount} en cola"
+                    res.alreadyInLibraryCount > 0 ->
+                        "Ya está en tu Biblioteca o cola de descargas"
                     res.duplicateCount > 0 ->
                         "El enlace ya estaba en cola (${res.totalPendingCount})"
                     else ->

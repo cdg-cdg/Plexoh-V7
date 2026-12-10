@@ -115,6 +115,7 @@ fun HomeScreen(
     val captureModeEnabled by viewModel.captureModeEnabled.collectAsStateWithLifecycle()
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
     val completedItems by viewModel.completedItems.collectAsStateWithLifecycle()
+    val localMusicItems by viewModel.localMusicItems.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val activityCoordinator = LocalActivityCoordinator.current
@@ -228,6 +229,7 @@ fun HomeScreen(
                 ClipboardSmartCard(
                     detectedUrl = uiState.clipboardUrl.orEmpty(),
                     metadata = uiState.clipboardMetadata,
+                    duplicateMatch = uiState.clipboardDuplicateMatch,
                     maxQualityLabel = uiState.clipboardMaxQualityLabel,
                     isAnalyzingClipboard = uiState.isAnalyzingClipboard,
                     isAnalyzing = uiState.isAnalyzing,
@@ -328,7 +330,12 @@ fun HomeScreen(
                 val selected = uiState.musicSearchResults.filter { it.sourceUrl in uiState.selectedMusicIds }
                 viewModel.openMusicPlaylistDialog(selected)
             },
-            onDismiss = { viewModel.openMusicSearch(false) }
+            onDismiss = { viewModel.openMusicSearch(false) },
+            localAudioItems = localMusicItems,
+            onPlayLocalAudio = { items, index ->
+                viewModel.playLocalMusicItems(items, index)
+            },
+            onExpandFullPlayer = onOpenFullMusicPlayer
         )
     }
 
@@ -995,16 +1002,26 @@ private fun ToolItem(title: String, subtitle: String, icon: ImageVector, onClick
 private fun ClipboardSmartCard(
     detectedUrl: String,
     metadata: com.cdgapp.plexoh.domain.model.MediaMetadata?,
+    duplicateMatch: com.cdgapp.plexoh.domain.model.DuplicateMediaMatch?,
     maxQualityLabel: String?,
     isAnalyzingClipboard: Boolean,
     isAnalyzing: Boolean,
     onBestDownload: () -> Unit,
     onPickQuality: () -> Unit
 ) {
+    val duplicateStatusLabel = when (duplicateMatch?.location) {
+        com.cdgapp.plexoh.domain.model.ExistingMediaLocation.LIBRARY_COMPLETED -> "Ya en Biblioteca"
+        com.cdgapp.plexoh.domain.model.ExistingMediaLocation.DOWNLOAD_QUEUE -> "Ya en cola de descarga"
+        com.cdgapp.plexoh.domain.model.ExistingMediaLocation.CAPTURE_QUEUE -> "Ya en Cola de Captura"
+        null -> null
+    }
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = PlexohColors.SurfaceCard),
-        border = BorderStroke(1.dp, PlexohColors.ElectricCyan.copy(alpha = 0.5f)),
+        border = BorderStroke(
+            1.dp,
+            if (duplicateMatch != null) PlexohColors.Warning.copy(alpha = 0.65f) else PlexohColors.ElectricCyan.copy(alpha = 0.5f)
+        ),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1036,7 +1053,11 @@ private fun ClipboardSmartCard(
                                     color = PlexohColors.ElectricCyan
                                 )
                             } else {
-                                Icon(Icons.Rounded.Link, null, tint = PlexohColors.ElectricCyan)
+                                Icon(
+                                    imageVector = if (duplicateMatch != null) Icons.Rounded.CheckCircle else Icons.Rounded.Link,
+                                    contentDescription = null,
+                                    tint = if (duplicateMatch != null) PlexohColors.Warning else PlexohColors.ElectricCyan
+                                )
                             }
                         }
                     }
@@ -1047,9 +1068,13 @@ private fun ClipboardSmartCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (isAnalyzingClipboard) "Analizando enlace…" else "Portapapeles listo",
+                            text = when {
+                                isAnalyzingClipboard -> "Analizando enlace…"
+                                duplicateStatusLabel != null -> duplicateStatusLabel
+                                else -> "Portapapeles listo"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = PlexohColors.ElectricCyan,
+                            color = if (duplicateMatch != null) PlexohColors.Warning else PlexohColors.ElectricCyan,
                             fontWeight = FontWeight.Bold
                         )
                         if (!maxQualityLabel.isNullOrBlank()) {
@@ -1068,7 +1093,9 @@ private fun ClipboardSmartCard(
                         }
                     }
                     Text(
-                        text = metadata?.title?.takeIf { it.isNotBlank() } ?: detectedUrl,
+                        text = duplicateMatch?.title?.takeIf { it.isNotBlank() }
+                            ?: metadata?.title?.takeIf { it.isNotBlank() }
+                            ?: detectedUrl,
                         style = MaterialTheme.typography.titleSmall,
                         color = PlexohColors.TextPrimary,
                         maxLines = 1,

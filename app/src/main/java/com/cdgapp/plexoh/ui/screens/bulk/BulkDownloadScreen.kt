@@ -340,9 +340,9 @@ fun BulkDownloadScreen(
                         }
 
                         val queuedCountPreview = if (uiState.excludePrivateLinks && uiState.privateLinks.isNotEmpty()) {
-                            (uiState.parsedUrls.size - uiState.privateLinks.size).coerceAtLeast(0)
+                            (uiState.parsedUrls.size - uiState.privateLinks.size - uiState.duplicateUrls.size).coerceAtLeast(0)
                         } else {
-                            uiState.parsedUrls.size
+                            (uiState.parsedUrls.size - uiState.duplicateUrls.size).coerceAtLeast(0)
                         }
                         Button(
                             onClick = viewModel::startBulkDownload,
@@ -537,6 +537,7 @@ private fun BulkLinkPreAnalysisSection(
 ) {
     val publicLinks = state.publicLinks
     val privateLinks = state.privateLinks
+    val duplicateLinks = state.duplicateLinks
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
@@ -558,6 +559,8 @@ private fun BulkLinkPreAnalysisSection(
                 Text(
                     text = if (state.isAnalyzingLinks) {
                         "Pre-analizando enlaces (${state.checkingLinksCount} pendientes)..."
+                    } else if (duplicateLinks.isNotEmpty()) {
+                        "Pre-análisis: ${publicLinks.size} nuevos · ${duplicateLinks.size} ya en Biblioteca · ${privateLinks.size} privados"
                     } else {
                         "Pre-análisis: ${publicLinks.size} públicos · ${privateLinks.size} privados"
                     },
@@ -584,6 +587,17 @@ private fun BulkLinkPreAnalysisSection(
                 accentColor = PlexohColors.Success,
                 isPrivateGroup = false,
                 items = publicLinks,
+                onOpenBrowserForAuth = onOpenBrowserForAuth
+            )
+        }
+
+        if (duplicateLinks.isNotEmpty()) {
+            BulkClassifiedGroupCard(
+                title = "Ya en Biblioteca / Cola (omitidos)",
+                count = duplicateLinks.size,
+                accentColor = PlexohColors.ElectricCyan,
+                isPrivateGroup = false,
+                items = duplicateLinks,
                 onOpenBrowserForAuth = onOpenBrowserForAuth
             )
         }

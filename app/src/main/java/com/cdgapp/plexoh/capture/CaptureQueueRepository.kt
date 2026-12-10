@@ -12,12 +12,15 @@ import com.cdgapp.plexoh.domain.contracts.MediaExtractorEngine
 import com.cdgapp.plexoh.domain.model.BulkBatchMediaType
 import com.cdgapp.plexoh.domain.model.BulkQualityOption
 import com.cdgapp.plexoh.domain.model.CapturedLinkItem
+import com.cdgapp.plexoh.domain.model.DuplicateMediaMatch
+import com.cdgapp.plexoh.domain.model.ExistingMediaLocation
 import com.cdgapp.plexoh.domain.model.MediaCategory
 import com.cdgapp.plexoh.domain.model.MediaFormatOption
 import com.cdgapp.plexoh.domain.model.MediaMetadata
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
+import okhttp3.OkHttpClient
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,7 +49,8 @@ data class CaptureInsertResult(
     val addedCount: Int,
     val duplicateCount: Int,
     val totalPendingCount: Int,
-    val firstDetectedSocialMetadata: MediaMetadata? = null
+    val firstDetectedSocialMetadata: MediaMetadata? = null,
+    val alreadyInLibraryCount: Int = 0
 )
 
 @Singleton
@@ -56,7 +60,8 @@ class CaptureQueueRepository @Inject constructor(
     private val watchLaterDao: WatchLaterDao,
     private val libraryRepository: LibraryRepository,
     private val mediaExtractorEngine: MediaExtractorEngine,
-    private val preferences: PlexohPreferences
+    private val preferences: PlexohPreferences,
+    private val okHttpClient: OkHttpClient
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val analysisSemaphore = Semaphore(2)
@@ -67,15 +72,29 @@ class CaptureQueueRepository @Inject constructor(
     private val _socialDetectionEvents = MutableSharedFlow<MediaMetadata>()
     val socialDetectionEvents: SharedFlow<MediaMetadata> = _socialDetectionEvents.asSharedFlow()
 
-    private val completedNormalizedUrls = downloadDao.observeCompletedDownloads()
-        .map { completed -> completed.map { SocialUrlNormalizer.normalize(it.sourceUrl) }.toSet() }
+    private val completedDedupSignatures = downloadDao.observeCompletedDownloads()
+        .map { completed ->
+            completed.flatMapTo(HashSet()) { item ->
+                val norm = SocialUrlNormalizer.normalize(item.sourceUrl)
+                val dedupNorm = SocialUrlNormalizer.normalizeForDeduplication(item.sourceUrl)
+                val key = item.canonicalMediaKey
+                    ?: SocialUrlNormalizer.extractCanonicalMediaKey(item.sourceUrl)
+                listOfNotNull(norm, dedupNorm, key)
+            }
+        }
         .distinctUntilChanged()
 
     val items: StateFlow<List<CapturedLinkItem>> = combine(
         capturedLinkDao.observeAll(),
-        completedNormalizedUrls
-    ) { captured, completedUrls ->
+        completedDedupSignatures
+    ) { captured, completedKeys ->
         captured.map { entity ->
+            val entityKey = entity.canonicalMediaKey
+                ?: SocialUrlNormalizer.extractCanonicalMediaKey(entity.normalizedUrl)
+            val entityDedup = SocialUrlNormalizer.normalizeForDeduplication(entity.normalizedUrl)
+            val isDuplicate = entity.normalizedUrl in completedKeys ||
+                entityDedup in completedKeys ||
+                (entityKey != null && entityKey in completedKeys)
             CapturedLinkItem(
                 id = entity.id,
                 rawUrl = entity.rawUrl,
@@ -85,7 +104,7 @@ class CaptureQueueRepository @Inject constructor(
                 source = entity.source,
                 status = entity.status,
                 capturedAtMillis = entity.capturedAtMillis,
-                isDuplicateInLibrary = entity.normalizedUrl in completedUrls,
+                isDuplicateInLibrary = isDuplicate,
                 thumbnailUrl = entity.thumbnailUrl,
                 author = entity.author,
                 durationSeconds = entity.durationSeconds,
@@ -99,6 +118,20 @@ class CaptureQueueRepository @Inject constructor(
 
     val pendingCount: StateFlow<Int> = capturedLinkDao.observePendingCount()
         .stateIn(scope, SharingStarted.WhileSubscribed(5_000), 0)
+
+    suspend fun findDuplicateInCaptureQueue(rawUrl: String): DuplicateMediaMatch? = withContext(Dispatchers.IO) {
+        val normalized = SocialUrlNormalizer.normalize(rawUrl)
+        if (normalized.isBlank()) return@withContext null
+        val canonicalKey = SocialUrlNormalizer.extractCanonicalMediaKey(normalized)
+        val direct = capturedLinkDao.findByUrlOrCanonicalKey(normalized, canonicalKey)
+        val matched = direct ?: findCapturedLegacyMatch(normalized, canonicalKey) ?: return@withContext null
+
+        DuplicateMediaMatch(
+            location = ExistingMediaLocation.CAPTURE_QUEUE,
+            title = matched.titleHint?.takeIf { it.isNotBlank() } ?: "${matched.platform} en Cola de Captura",
+            normalizedUrl = matched.normalizedUrl
+        )
+    }
 
     suspend fun captureFromText(
         rawText: String,
@@ -117,31 +150,61 @@ class CaptureQueueRepository @Inject constructor(
 
         var added = 0
         var dupes = 0
+        var alreadyInLibrary = 0
+        val seenTokens = HashSet<String>()
         val cleanHint = titleHint?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("http", true) }
 
-        urls.forEach { normalized ->
-            val platform = SocialUrlNormalizer.detectPlatform(normalized)
+        for (rawNormalized in urls) {
+            val resolvedUrl = if (SocialUrlNormalizer.isShortShareRedirectCandidate(rawNormalized)) {
+                SocialUrlNormalizer.resolveShortShareUrl(rawNormalized, okHttpClient)
+            } else {
+                rawNormalized
+            }
+            val canonicalKey = SocialUrlNormalizer.extractCanonicalMediaKey(resolvedUrl)
+            val dedupToken = canonicalKey ?: SocialUrlNormalizer.normalizeForDeduplication(resolvedUrl)
+            if (!seenTokens.add(dedupToken)) {
+                dupes += 1
+                continue
+            }
+
+            if (libraryRepository.findExistingDownloadOrQueueMatch(resolvedUrl) != null) {
+                alreadyInLibrary += 1
+                continue
+            }
+
+            val existing = capturedLinkDao.findByUrlOrCanonicalKey(resolvedUrl, canonicalKey)
+                ?: findCapturedLegacyMatch(resolvedUrl, canonicalKey)
+            if (existing != null) {
+                dupes += 1
+                if (analyzeSocial && (existing.analysisStatus == "PENDING" || existing.analysisStatus == "FAILED")) {
+                    launchLinkAnalysis(existing.id, existing.normalizedUrl, existing.platform)
+                }
+                continue
+            }
+
+            val platform = SocialUrlNormalizer.detectPlatform(resolvedUrl)
             val entity = CapturedLinkEntity(
                 id = UUID.randomUUID().toString(),
                 rawUrl = rawText.trim(),
-                normalizedUrl = normalized,
+                normalizedUrl = resolvedUrl,
                 platform = platform,
                 titleHint = cleanHint,
                 source = source,
                 status = "PENDING",
-                analysisStatus = if (analyzeSocial) "ANALYZING" else "PENDING"
+                analysisStatus = if (analyzeSocial) "ANALYZING" else "PENDING",
+                canonicalMediaKey = canonicalKey
             )
             val rowId = capturedLinkDao.insertIgnore(entity)
             if (rowId != -1L) {
                 added += 1
                 if (analyzeSocial) {
-                    launchLinkAnalysis(entity.id, normalized, platform)
+                    launchLinkAnalysis(entity.id, resolvedUrl, platform)
                 }
             } else {
                 dupes += 1
-                val existing = capturedLinkDao.findByNormalizedUrl(normalized)
-                if (existing != null && (existing.analysisStatus == "PENDING" || existing.analysisStatus == "FAILED")) {
-                    launchLinkAnalysis(existing.id, existing.normalizedUrl, existing.platform)
+                val fallback = capturedLinkDao.findByNormalizedUrl(resolvedUrl)
+                if (fallback != null && analyzeSocial && (fallback.analysisStatus == "PENDING" || fallback.analysisStatus == "FAILED")) {
+                    launchLinkAnalysis(fallback.id, fallback.normalizedUrl, fallback.platform)
                 }
             }
         }
@@ -150,8 +213,22 @@ class CaptureQueueRepository @Inject constructor(
             addedCount = added,
             duplicateCount = dupes,
             totalPendingCount = capturedLinkDao.countPending(),
-            firstDetectedSocialMetadata = null
+            firstDetectedSocialMetadata = null,
+            alreadyInLibraryCount = alreadyInLibrary
         )
+    }
+
+    private suspend fun findCapturedLegacyMatch(
+        normalized: String,
+        canonicalKey: String?
+    ): CapturedLinkEntity? {
+        val inputDedup = SocialUrlNormalizer.normalizeForDeduplication(normalized)
+        return capturedLinkDao.getAllSnapshot().firstOrNull { entity ->
+            val entityDedup = SocialUrlNormalizer.normalizeForDeduplication(entity.normalizedUrl)
+            val entityKey = entity.canonicalMediaKey
+                ?: SocialUrlNormalizer.extractCanonicalMediaKey(entity.normalizedUrl)
+            entityDedup == inputDedup || (canonicalKey != null && entityKey == canonicalKey)
+        }
     }
 
     fun reanalyzeItem(id: String) {

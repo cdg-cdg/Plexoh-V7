@@ -2,6 +2,12 @@ package com.cdgapp.plexoh.data.url
 
 import java.net.URI
 import java.net.URLDecoder
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 object SocialUrlNormalizer {
 
@@ -9,10 +15,21 @@ object SocialUrlNormalizer {
         "fqnt", "mibextid", "rdid", "share_url", "ref", "ref_src",
         "s", "app", "si", "fbclid", "igsh", "igshid", "feature",
         "__tn__", "range", "bytestart", "byteend", "utm_source",
-        "utm_medium", "utm_campaign", "utm_term", "utm_content"
+        "utm_medium", "utm_campaign", "utm_term", "utm_content",
+        "cnvx", "pp", "ab_channel", "is_from_webapp", "sender_device"
     )
 
+    private val DEDUP_STRIP_PARAMS = TRACKING_QUERY_PARAMS + setOf("t", "time_continue", "start")
+
     private val URL_EXTRACT_REGEX = Regex("""https?://[^\s<>"'\]\)]+""", RegexOption.IGNORE_CASE)
+    private val YOUTUBE_PATH_ID_REGEX = Regex("""^/(?:shorts|live|embed|v)/([^/?#]+)""", RegexOption.IGNORE_CASE)
+    private val INSTAGRAM_POST_REGEX = Regex("""^/(?:reel|reels|p|tv)/([^/?#]+)""", RegexOption.IGNORE_CASE)
+    private val INSTAGRAM_STORY_REGEX = Regex("""^/stories/[^/?#]+/(\d+)""", RegexOption.IGNORE_CASE)
+    private val TIKTOK_VIDEO_REGEX = Regex("""/(?:@[^/?#]+/)?video/(\d+)""", RegexOption.IGNORE_CASE)
+    private val TIKTOK_SHORT_PATH_REGEX = Regex("""^/t/([^/?#]+)""", RegexOption.IGNORE_CASE)
+    private val FACEBOOK_MEDIA_PATH_REGEX = Regex("""/(?:reel|reels|videos)/(?:[^/?#]+/)?(\d+)""", RegexOption.IGNORE_CASE)
+    private val FACEBOOK_NAMED_REEL_REGEX = Regex("""^/(?:reel|reels)/([^/?#]+)""", RegexOption.IGNORE_CASE)
+    private val FACEBOOK_SHARE_REGEX = Regex("""^/share/(r|v|p)/([^/?#]+)""", RegexOption.IGNORE_CASE)
 
     fun normalize(rawUrl: String): String {
         val trimmed = rawUrl.trim()
@@ -37,6 +54,191 @@ object SocialUrlNormalizer {
                     !key.startsWith("__cft__")
             }
         return if (retained.isEmpty()) base else "$base?${retained.joinToString("&")}"
+    }
+
+    fun normalizeForDeduplication(rawUrl: String): String {
+        val normalized = normalize(rawUrl)
+        val queryIdx = normalized.indexOf('?')
+        if (queryIdx < 0) return normalized
+        val base = normalized.substring(0, queryIdx)
+        val retained = normalized.substring(queryIdx + 1)
+            .split('&')
+            .filter { it.isNotBlank() }
+            .filter { param ->
+                val key = param.substringBefore('=').lowercase(Locale.US)
+                key !in DEDUP_STRIP_PARAMS
+            }
+        return if (retained.isEmpty()) base else "$base?${retained.joinToString("&")}"
+    }
+
+    fun extractCanonicalMediaKey(rawUrl: String): String? {
+        val normalized = normalizeForDeduplication(rawUrl)
+        if (normalized.isBlank() ||
+            normalized.startsWith("ytsearch", ignoreCase = true) ||
+            normalized.startsWith("ytmsearch", ignoreCase = true)
+        ) {
+            return null
+        }
+        val uri = runCatching { URI(normalized) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return null
+        val path = uri.path.orEmpty().trimEnd('/')
+        val queryMap = parseQueryParams(uri.rawQuery)
+
+        return when {
+            host == "youtu.be" -> {
+                val id = path.trim('/').substringBefore('/')
+                id.takeIf { it.isNotBlank() }?.let { "yt:$it" }
+            }
+            host == "youtube.com" || host.endsWith(".youtube.com") -> {
+                when {
+                    path.equals("/watch", ignoreCase = true) -> {
+                        queryMap["v"]?.takeIf { it.isNotBlank() }?.let { "yt:$it" }
+                    }
+                    else -> {
+                        YOUTUBE_PATH_ID_REGEX.find(path)?.groupValues?.getOrNull(1)
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { "yt:$it" }
+                    }
+                }
+            }
+            host == "instagram.com" || host.endsWith(".instagram.com") || host == "instagr.am" -> {
+                when {
+                    host == "instagr.am" -> path.trim('/').takeIf { it.isNotBlank() }?.let { "ig:$it" }
+                    else -> {
+                        INSTAGRAM_POST_REGEX.find(path)?.groupValues?.getOrNull(1)
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { "ig:$it" }
+                            ?: INSTAGRAM_STORY_REGEX.find(path)?.groupValues?.getOrNull(1)
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { "ig:story:$it" }
+                    }
+                }
+            }
+            host == "tiktok.com" || host.endsWith(".tiktok.com") -> {
+                TIKTOK_VIDEO_REGEX.find(path)?.groupValues?.getOrNull(1)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "tt:$it" }
+                    ?: TIKTOK_SHORT_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { "tt:short:$it" }
+                    ?: if ((host == "vm.tiktok.com" || host == "vt.tiktok.com") && path.trim('/').isNotBlank()) {
+                        "tt:short:${path.trim('/').substringBefore('/')}"
+                    } else {
+                        null
+                    }
+            }
+            host == "facebook.com" || host.endsWith(".facebook.com") || host == "fb.watch" || host == "fb.com" -> {
+                when {
+                    host == "fb.watch" -> {
+                        path.trim('/').substringBefore('/').takeIf { it.isNotBlank() }?.let { "fb:watch:$it" }
+                    }
+                    path.equals("/watch", ignoreCase = true) || path.equals("/video.php", ignoreCase = true) -> {
+                        queryMap["v"]?.takeIf { it.isNotBlank() }?.let { "fb:$it" }
+                    }
+                    path.equals("/story.php", ignoreCase = true) -> {
+                        queryMap["story_fbid"]?.takeIf { it.isNotBlank() }?.let { "fb:$it" }
+                    }
+                    path.equals("/photo", ignoreCase = true) || path.equals("/photo.php", ignoreCase = true) -> {
+                        queryMap["fbid"]?.takeIf { it.isNotBlank() }?.let { "fb:photo:$it" }
+                            ?: queryMap["v"]?.takeIf { it.isNotBlank() }?.let { "fb:$it" }
+                    }
+                    else -> {
+                        FACEBOOK_SHARE_REGEX.find(path)?.let { match ->
+                            "fb:share:${match.groupValues[1].lowercase(Locale.US)}:${match.groupValues[2]}"
+                        } ?: FACEBOOK_MEDIA_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { "fb:$it" }
+                            ?: FACEBOOK_NAMED_REEL_REGEX.find(path)?.groupValues?.getOrNull(1)
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { "fb:$it" }
+                    }
+                }
+            }
+            else -> null
+        }
+    }
+
+    fun isShortShareRedirectCandidate(rawUrl: String): Boolean {
+        val normalized = normalize(rawUrl)
+        val uri = runCatching { URI(normalized) }.getOrNull() ?: return false
+        val host = uri.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return false
+        val path = uri.path.orEmpty().lowercase(Locale.US)
+        return when {
+            host == "fb.watch" -> true
+            host == "facebook.com" || host.endsWith(".facebook.com") || host == "fb.com" ->
+                FACEBOOK_SHARE_REGEX.containsMatchIn(path)
+            host == "vm.tiktok.com" || host == "vt.tiktok.com" -> true
+            host == "tiktok.com" || host.endsWith(".tiktok.com") ->
+                TIKTOK_SHORT_PATH_REGEX.containsMatchIn(path)
+            else -> false
+        }
+    }
+
+    suspend fun resolveShortShareUrl(
+        rawUrl: String,
+        okHttpClient: OkHttpClient
+    ): String {
+        val normalized = normalize(rawUrl)
+        if (!isShortShareRedirectCandidate(normalized)) return normalized
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val client = okHttpClient.newBuilder()
+                    .connectTimeout(2_500L, TimeUnit.MILLISECONDS)
+                    .readTimeout(2_500L, TimeUnit.MILLISECONDS)
+                    .followRedirects(true)
+                    .followSslRedirects(true)
+                    .build()
+                val headReq = Request.Builder()
+                    .url(normalized)
+                    .head()
+                    .header("User-Agent", REDIRECT_PROBE_USER_AGENT)
+                    .build()
+                val headFinal = client.newCall(headReq).execute().use { resp ->
+                    resp.request.url.toString()
+                }
+                val normalizedHead = normalize(headFinal)
+                if (!isShortShareRedirectCandidate(normalizedHead) && !isLoginWallRedirect(normalizedHead)) {
+                    return@runCatching normalizedHead
+                }
+                val getReq = Request.Builder()
+                    .url(normalized)
+                    .get()
+                    .header("User-Agent", REDIRECT_PROBE_USER_AGENT)
+                    .header("Range", "bytes=0-1023")
+                    .build()
+                val getFinal = client.newCall(getReq).execute().use { resp ->
+                    resp.request.url.toString()
+                }
+                val normalizedGet = normalize(getFinal)
+                if (!isLoginWallRedirect(normalizedGet)) normalizedGet else normalized
+            }.getOrDefault(normalized)
+        }
+    }
+
+    private fun isLoginWallRedirect(url: String): Boolean {
+        val lower = url.lowercase(Locale.US)
+        return lower.contains("/login") ||
+            lower.contains("/checkpoint") ||
+            lower.contains("/accounts/login")
+    }
+
+    private fun parseQueryParams(rawQuery: String?): Map<String, String> {
+        if (rawQuery.isNullOrBlank()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        rawQuery.split('&').forEach { part ->
+            if (part.isBlank()) return@forEach
+            val idx = part.indexOf('=')
+            if (idx > 0) {
+                val key = part.substring(0, idx).lowercase(Locale.US)
+                val value = runCatching {
+                    URLDecoder.decode(part.substring(idx + 1), "UTF-8")
+                }.getOrDefault(part.substring(idx + 1))
+                if (value.isNotBlank()) {
+                    result[key] = value
+                }
+            }
+        }
+        return result
     }
 
     internal fun canonicalizeSocialHost(url: String): String {
@@ -70,7 +272,7 @@ object SocialUrlNormalizer {
             .map(::normalize)
             .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
             .filter { getNonDownloadableReason(it) == null }
-            .distinct()
+            .distinctBy { extractCanonicalMediaKey(it) ?: normalizeForDeduplication(it) }
             .toList()
     }
 
@@ -205,4 +407,7 @@ object SocialUrlNormalizer {
         }
         return url
     }
+
+    private const val REDIRECT_PROBE_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 }

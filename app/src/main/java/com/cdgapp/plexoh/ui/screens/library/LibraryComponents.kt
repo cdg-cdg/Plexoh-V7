@@ -29,6 +29,7 @@ import com.cdgapp.plexoh.domain.model.DownloadStatus
 import com.cdgapp.plexoh.domain.model.LibraryItem
 import com.cdgapp.plexoh.domain.model.MediaCategory
 import com.cdgapp.plexoh.domain.model.StorageSyncResult
+import com.cdgapp.plexoh.domain.model.ThumbnailRegenerationResult
 import com.cdgapp.plexoh.domain.model.WatchLaterItem
 import com.cdgapp.plexoh.ui.theme.PlexohColors
 
@@ -153,6 +154,72 @@ internal fun StorageSyncBanner(
                 ) {
                     Text(
                         text = "Eliminar registros faltantes",
+                        color = PlexohColors.ElectricCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ThumbnailRegenBanner(
+    result: ThumbnailRegenerationResult,
+    onForceRegenerateAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = PlexohColors.SurfaceElevated,
+        border = BorderStroke(
+            1.dp,
+            if (result.failedCount > 0 && result.regeneratedCount == 0) {
+                PlexohColors.Warning
+            } else {
+                PlexohColors.ElectricCyan
+            }
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("library_thumbnail_regen_banner")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when {
+                        result.scannedCount == 0 ->
+                            "No hay videos locales para revisar."
+                        result.regeneratedCount > 0 ->
+                            "Miniaturas regeneradas: ${result.regeneratedCount} de ${result.scannedCount} videos (${result.skippedValidCount} válidas)."
+                        result.failedCount > 0 ->
+                            "Revisados ${result.scannedCount} videos • ${result.failedCount} sin regenerar."
+                        else ->
+                            "Todas las miniaturas (${result.skippedValidCount}) están correctas."
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = PlexohColors.TextPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(28.dp)) {
+                    Icon(Icons.Rounded.Close, "Cerrar", tint = PlexohColors.TextSecondary, modifier = Modifier.size(16.dp))
+                }
+            }
+            if (result.scannedCount > 0 && result.regeneratedCount == 0) {
+                TextButton(
+                    onClick = onForceRegenerateAll,
+                    modifier = Modifier.testTag("library_force_regen_thumbs_btn")
+                ) {
+                    Text(
+                        text = "Forzar regeneración de todas",
                         color = PlexohColors.ElectricCyan,
                         fontWeight = FontWeight.Bold
                     )

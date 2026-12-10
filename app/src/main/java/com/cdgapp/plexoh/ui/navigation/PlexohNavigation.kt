@@ -66,8 +66,13 @@ import com.cdgapp.plexoh.data.playback.YouTubeHubPlaybackManager
 import com.cdgapp.plexoh.data.preferences.PlexohPreferences
 import com.cdgapp.plexoh.data.preferences.YouTubeHubSettings
 import com.cdgapp.plexoh.data.preferences.YouTubeHubSettingsStore
+import com.cdgapp.plexoh.domain.contracts.LibraryRepository
 import com.cdgapp.plexoh.domain.contracts.StreamSnifferEngine
+import com.cdgapp.plexoh.domain.model.AudioQualityFormat
 import com.cdgapp.plexoh.domain.model.BiometricLockMode
+import com.cdgapp.plexoh.domain.model.MediaCategory
+import com.cdgapp.plexoh.domain.model.MediaFormatOption
+import com.cdgapp.plexoh.domain.model.MediaMetadata
 import com.cdgapp.plexoh.security.BiometricAuthHelper
 import com.cdgapp.plexoh.ui.components.FirstRunSetupDialog
 import com.cdgapp.plexoh.ui.components.FullMusicPlayerSheet
@@ -100,6 +105,7 @@ import kotlinx.coroutines.launch
 class AppShellViewModel @Inject constructor(
     val preferences: PlexohPreferences,
     val libraryUpdateManager: LibraryUpdateManager,
+    val libraryRepository: LibraryRepository,
     val streamSnifferEngine: StreamSnifferEngine,
     val musicPlaybackController: MusicPlaybackController,
     val youtubeHubPlaybackManager: YouTubeHubPlaybackManager,
@@ -108,7 +114,24 @@ class AppShellViewModel @Inject constructor(
     val captureQueueRepository: CaptureQueueRepository,
     val biometricAuthHelper: BiometricAuthHelper,
     val mediaCache: PlexohMediaCache
-) : ViewModel()
+) : ViewModel() {
+    fun enqueueMusicDownload(track: MediaMetadata, format: AudioQualityFormat) {
+        libraryRepository.enqueueDownload(
+            sourceUrl = track.sourceUrl,
+            title = track.title,
+            format = MediaFormatOption(
+                id = "music_${format.name.lowercase()}",
+                label = "${format.label} (${format.bitrateHint})",
+                extension = format.extension,
+                category = MediaCategory.AUDIO,
+                resolution = format.bitrateHint,
+                estimatedSizeBytes = 0L,
+                estimatedSizeLabel = "Audio"
+            ),
+            thumbnailUrl = track.thumbnailUrl
+        )
+    }
+}
 
 private sealed class TopLevelTab(
     val route: String,
@@ -306,6 +329,7 @@ fun PlexohApp(shellViewModel: AppShellViewModel = hiltViewModel()) {
                                 Scaffold(
                                     modifier = Modifier.weight(1f),
                                     containerColor = PlexohColors.Background,
+                                    snackbarHost = { SnackbarHost(snackbarHostState) },
                                     bottomBar = {
                                         if (showMusicMini || showYouTubeMini) {
                                             Column {
@@ -358,6 +382,7 @@ fun PlexohApp(shellViewModel: AppShellViewModel = hiltViewModel()) {
                         } else {
                             Scaffold(
                                 containerColor = PlexohColors.Background,
+                                snackbarHost = { SnackbarHost(snackbarHostState) },
                                 bottomBar = {
                                     if (showBottomBar || showMusicMini || showYouTubeMini) {
                                         Column(
@@ -476,7 +501,13 @@ fun PlexohApp(shellViewModel: AppShellViewModel = hiltViewModel()) {
                             FullMusicPlayerSheet(
                                 state = playbackState,
                                 controller = shellViewModel.musicPlaybackController,
-                                onDismiss = { showFullMusicPlayer = false }
+                                onDismiss = { showFullMusicPlayer = false },
+                                onDownloadTrack = { track, format ->
+                                    shellViewModel.enqueueMusicDownload(track, format)
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Descargando ${track.title} en ${format.label}")
+                                    }
+                                }
                             )
                         }
                     }
