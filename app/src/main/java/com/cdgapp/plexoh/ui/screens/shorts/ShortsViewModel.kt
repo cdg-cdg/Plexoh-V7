@@ -34,6 +34,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.abs
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -123,6 +124,10 @@ class ShortsViewModel @Inject constructor(
     private var commentsJob: Job? = null
     private var loadMoreGeneration = 0
     private var loadGeneration = 0
+    private val sourceResolutionJobs = mutableMapOf<String, Job>()
+    private val mediaPrefetchJobs = mutableMapOf<String, Job>()
+    private val prefetchUrls = mutableSetOf<String>()
+    private val windowManagedUrls = mutableSetOf<String>()
 
     @Volatile
     private var activeShortPageIndex = 0
@@ -632,6 +637,7 @@ class ShortsViewModel @Inject constructor(
         loadJob?.cancel()
         if (!preserveActiveSelection) {
             activeShortPageIndex = 0
+            cancelStalePrefetches(emptySet())
             youtubeHubPlaybackManager.clearPreloadWindow()
             _uiState.update {
                 it.copy(
@@ -868,10 +874,7 @@ class ShortsViewModel @Inject constructor(
 
     private fun preloadTopVideoFeedItems(visibleItems: List<ShortVideoItem>) {
         activeVideoFeedIndex = 0
-        visibleItems.take(2).forEach { item ->
-            resolveUrl(item.sourceUrl, prefetch = true)
-        }
-        syncPreloadWindow()
+        if (visibleItems.isNotEmpty()) ensureVideoFeedItemsPreloaded(0)
     }
 
     fun ensureVideoFeedItemsPreloaded(firstVisibleIndex: Int) {
@@ -881,8 +884,11 @@ class ShortsViewModel @Inject constructor(
         if (items.isEmpty()) return
         val safeStart = firstVisibleIndex.coerceIn(0, items.lastIndex)
         activeVideoFeedIndex = safeStart
-        items.getOrNull(safeStart)?.let { resolveUrl(it.sourceUrl, prefetch = true) }
-        items.getOrNull(safeStart + 1)?.let { resolveUrl(it.sourceUrl, prefetch = true) }
+        val retainedUrls = items.drop(safeStart).take(2).map { it.sourceUrl }.toSet()
+        cancelStalePrefetches(retainedUrls)
+        items.getOrNull(safeStart)?.let {
+            resolveUrl(it.sourceUrl, prefetch = true, windowManaged = true)
+        }
         syncPreloadWindow()
     }
 
@@ -890,10 +896,21 @@ class ShortsViewModel @Inject constructor(
         val items = _uiState.value.items
         if (index !in items.indices) return
         activeShortPageIndex = index
-        resolveUrl(items[index].sourceUrl, prefetch = false, chainNextShortPrefetchIndex = index + 1)
-        items.getOrNull(index + 2)?.let { resolveUrl(it.sourceUrl, prefetch = true) }
+        val retainedUrls = items.drop(index).take(3).map { it.sourceUrl }.toSet()
+        cancelStalePrefetches(retainedUrls)
+        resolveUrl(items[index].sourceUrl, windowManaged = true)
         syncPreloadWindow()
         if (index >= items.lastIndex - 4) loadNextPage()
+    }
+
+    private fun cancelStalePrefetches(retainedUrls: Set<String>) {
+        windowManagedUrls.toList().filterNot(retainedUrls::contains).forEach { url ->
+            windowManagedUrls.remove(url)
+            prefetchUrls.remove(url)
+            sourceResolutionJobs.remove(url)?.cancel()
+            mediaPrefetchJobs.remove(url)?.cancel()
+            _uiState.update { it.copy(resolvingUrls = it.resolvingUrls - url) }
+        }
     }
 
     fun maybeLoadNextVideoPage(index: Int) {
@@ -975,25 +992,28 @@ class ShortsViewModel @Inject constructor(
     private fun resolveUrl(
         url: String,
         prefetch: Boolean = false,
-        chainNextShortPrefetchIndex: Int? = null
+        windowManaged: Boolean = false
     ) {
         val current = _uiState.value
         val alreadyResolved = current.resolvedSources[url]
         if (alreadyResolved != null) {
             if (prefetch) {
                 syncPreloadWindow()
-                viewModelScope.launch { prefetchResolvedItem(url, alreadyResolved) }
+                launchMediaPrefetch(url, alreadyResolved, windowManaged)
+            } else {
+                prefetchUrls.remove(url)
             }
-            if (chainNextShortPrefetchIndex != null && current.selectedTab == YouTubeHubTab.SHORTS) {
-                current.items.getOrNull(chainNextShortPrefetchIndex)?.let { next ->
-                    resolveUrl(next.sourceUrl, prefetch = true)
-                }
-            }
+            prefetchFollowing(url)
             return
         }
-        if (url in current.resolvingUrls) return
+        if (url in current.resolvingUrls) {
+            if (windowManaged) windowManagedUrls.add(url)
+            if (!prefetch) prefetchUrls.remove(url)
+            return
+        }
         _uiState.update { it.copy(resolvingUrls = it.resolvingUrls + url) }
-        viewModelScope.launch {
+        var trackedJob: Job? = null
+        val resolutionJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 newPipeMediaEngine.resolveShortPlaybackSources(url)
                     .onSuccess { sources ->
@@ -1044,14 +1064,10 @@ class ShortsViewModel @Inject constructor(
                             enrichAudioTracksAndVariants(url, silent = true)
                         }
                         syncPreloadWindow()
-                        if (prefetch) {
+                        if (prefetch && url in prefetchUrls) {
                             launch { prefetchResolvedItem(url, sources) }
                         }
-                        if (chainNextShortPrefetchIndex != null && _uiState.value.selectedTab == YouTubeHubTab.SHORTS) {
-                            _uiState.value.items.getOrNull(chainNextShortPrefetchIndex)?.let { next ->
-                                resolveUrl(next.sourceUrl, prefetch = true)
-                            }
-                        }
+                        prefetchFollowing(url)
                         if (_uiState.value.hubSettings.useSponsorBlock) {
                             sponsorBlockRepository.fetchSegments(url)
                                 .onSuccess { segments ->
@@ -1087,8 +1103,67 @@ class ShortsViewModel @Inject constructor(
                         }
                     }
             } finally {
-                _uiState.update { it.copy(resolvingUrls = it.resolvingUrls - url) }
+                if (sourceResolutionJobs[url] === trackedJob) {
+                    sourceResolutionJobs.remove(url)
+                    prefetchUrls.remove(url)
+                    windowManagedUrls.remove(url)
+                    _uiState.update { it.copy(resolvingUrls = it.resolvingUrls - url) }
+                }
             }
+        }
+        trackedJob = resolutionJob
+        sourceResolutionJobs[url] = resolutionJob
+        if (windowManaged) windowManagedUrls.add(url)
+        if (prefetch) prefetchUrls.add(url) else prefetchUrls.remove(url)
+        resolutionJob.start()
+    }
+
+    private fun launchMediaPrefetch(
+        url: String,
+        sources: ShortPlaybackSources,
+        windowManaged: Boolean
+    ) {
+        if (url in prefetchUrls ||
+            sourceResolutionJobs.containsKey(url) ||
+            mediaPrefetchJobs.containsKey(url)
+        ) return
+        var trackedJob: Job? = null
+        val prefetchJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                prefetchResolvedItem(url, sources)
+            } finally {
+                if (mediaPrefetchJobs[url] === trackedJob) {
+                    mediaPrefetchJobs.remove(url)
+                    prefetchUrls.remove(url)
+                    windowManagedUrls.remove(url)
+                }
+            }
+        }
+        trackedJob = prefetchJob
+        mediaPrefetchJobs[url] = prefetchJob
+        prefetchUrls.add(url)
+        if (windowManaged) windowManagedUrls.add(url)
+        prefetchJob.start()
+    }
+
+    private fun prefetchFollowing(url: String) {
+        val state = _uiState.value
+        if (state.selectedVideo != null) return
+        val itemIndex = state.items.indexOfFirst { it.sourceUrl == url }
+        if (itemIndex < 0) return
+        val nextIndex = when (state.selectedTab) {
+            YouTubeHubTab.SHORTS -> {
+                if (itemIndex != activeShortPageIndex && itemIndex != activeShortPageIndex + 1) return
+                itemIndex + 1
+            }
+            YouTubeHubTab.VIDEOS -> {
+                if (itemIndex != activeVideoFeedIndex) return
+                itemIndex + 1
+            }
+            else -> return
+        }
+        state.items.getOrNull(nextIndex)?.let {
+            resolveUrl(it.sourceUrl, prefetch = true, windowManaged = true)
         }
     }
 

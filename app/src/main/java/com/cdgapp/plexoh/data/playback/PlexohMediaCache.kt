@@ -12,11 +12,13 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import com.cdgapp.plexoh.data.diagnostics.DiagnosticLogger
 import com.cdgapp.plexoh.data.preferences.PlexohPreferences
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -107,7 +109,7 @@ class PlexohMediaCache @Inject constructor(
         headers: Map<String, String> = emptyMap()
     ) = withContext(Dispatchers.IO) {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return@withContext
-        runCatching {
+        try {
             val dataSource = buildCacheDataSourceFactory(headers).createDataSource()
             val dataSpec = DataSpec.Builder()
                 .setUri(Uri.parse(url))
@@ -115,6 +117,10 @@ class PlexohMediaCache @Inject constructor(
                 .setLength(maxPrefetchBytes)
                 .build()
             CacheWriter(dataSource, dataSpec, null, null).cache()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            DiagnosticLogger.record("MediaCache/Prefetch", "No se pudo precargar un segmento multimedia", error)
         }
     }
 
