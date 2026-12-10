@@ -165,8 +165,8 @@ data class StorageSyncResult(
     val verifiedCount: Int,
     val missingItemsCount: Int,
     val prunedCount: Int,
-    val isLowSpaceWarning: Boolean? = null,
-    val freeSpaceBytes: Long? = null
+    val isLowSpaceWarning: Boolean = false,
+    val freeSpaceBytes: Long = -1L
 )
 
 enum class ExistingMediaLocation {
