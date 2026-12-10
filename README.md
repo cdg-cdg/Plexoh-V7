@@ -63,11 +63,12 @@ no fallar el build cuando detectan problemas; una ejecucion exitosa no implica
 que esos analisis esten limpios.
 
 La configuracion `release` aun no define firma de distribucion ni minificacion.
-El workflow de GitHub Actions compila las APK Debug al hacer push, abrir o
-actualizar un pull request, o al ejecutarlo manualmente desde **Actions >
-Compilar APK Plexoh > Run workflow**. Descarga `Plexoh-App-APK` desde los
-artefactos de la ejecucion; contiene las APK por arquitectura y no constituye
-un proceso de release.
+El workflow de GitHub Actions compila las APK Debug al hacer push o abrir o
+actualizar un pull request dirigido a `Plexoh-Pruebas`. Tambien puede ejecutarse
+manualmente desde **Actions > Compilar APK Plexoh Pruebas > Run workflow**,
+seleccionando esa rama. Descarga `Plexoh-App-APK` desde los artefactos de la
+ejecucion; contiene las APK por arquitectura y no constituye un proceso de
+release.
 
 ## Versiones principales
 
