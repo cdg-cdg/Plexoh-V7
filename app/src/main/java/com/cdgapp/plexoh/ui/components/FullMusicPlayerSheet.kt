@@ -644,11 +644,13 @@ fun FullMusicPlayerSheet(
             }
 
             item {
-                AnimatedVisibility(visible = showEqualizer) {
-                    PlexohEqualizerPanel(
-                        state = eqState,
-                        manager = controller.audioEffectsManager
-                    )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    AnimatedVisibility(visible = showEqualizer) {
+                        PlexohEqualizerPanel(
+                            state = eqState,
+                            manager = controller.audioEffectsManager
+                        )
+                    }
                 }
             }
 
