@@ -37,7 +37,7 @@ dependencia de pruebas. Los stubs antiguos no conectados se han retirado.
 ## Requisitos
 
 - JDK 21.
-- Android SDK con API 36.
+- Android SDK con API 37.
 - `app/google-services.json` para la configuracion de Firebase incluida en el
   proyecto.
 
