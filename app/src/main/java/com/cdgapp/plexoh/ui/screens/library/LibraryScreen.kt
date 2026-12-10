@@ -69,6 +69,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cdgapp.plexoh.domain.model.BiometricLockMode
 import com.cdgapp.plexoh.domain.model.LibraryItem
 import com.cdgapp.plexoh.domain.model.LibrarySortOrder
+import com.cdgapp.plexoh.domain.model.MediaCategory
 import com.cdgapp.plexoh.domain.model.PlatformFilter
 import com.cdgapp.plexoh.domain.model.WatchLaterItem
 import com.cdgapp.plexoh.ui.components.MediaPlayerDialog

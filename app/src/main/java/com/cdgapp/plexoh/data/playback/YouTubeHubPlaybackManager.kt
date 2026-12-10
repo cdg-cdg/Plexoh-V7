@@ -135,23 +135,16 @@ class YouTubeHubPlaybackManager @Inject constructor(
             }
         }
 
-        val targetPreloadStatusControl: TargetPreloadStatusControl<Int> = TargetPreloadStatusControl { rankingData ->
-            val delta = rankingData - currentPreloadIndex
-            when (delta) {
-                0 -> DefaultPreloadManager.Status(
-                    DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS,
-                    3_000L
-                )
-                1 -> DefaultPreloadManager.Status(
-                    DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS,
-                    2_500L
-                )
-                2 -> DefaultPreloadManager.Status(
-                    DefaultPreloadManager.Status.STAGE_SOURCE_PREPARED
-                )
-                else -> null
+        val targetPreloadStatusControl: TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus> =
+            TargetPreloadStatusControl { rankingData ->
+                val delta = rankingData - currentPreloadIndex
+                when (delta) {
+                    0 -> DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(3_000L)
+                    1 -> DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(2_500L)
+                    2 -> DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_SOURCE_PREPARED
+                    else -> null
+                }
             }
-        }
 
         val builder: DefaultPreloadManager.Builder = DefaultPreloadManager.Builder(
             context,
