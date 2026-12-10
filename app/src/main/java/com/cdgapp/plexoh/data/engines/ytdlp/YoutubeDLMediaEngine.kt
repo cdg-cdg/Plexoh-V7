@@ -533,7 +533,18 @@ class YoutubeDLMediaEngine @Inject constructor(
                 val hasAria2c = File(context.applicationInfo.nativeLibraryDir, "libaria2c.so").isFile
                 val secondaryAudioUrl = request.secondarySourceUrl?.takeIf { it.isNotBlank() }
 
-                val buildReq = { useAria: Boolean, useCookies: Boolean, targetUrl: String, isAudioOverride: Boolean?, outputTemplate: String?, hlsSafeMode: Boolean, reinforcedHeaders: Boolean, youtubePlayerClients: String?, relaxCodecConstraint: Boolean ->
+                fun buildReq(
+                    useAria: Boolean,
+                    useCookies: Boolean,
+                    targetUrl: String,
+                    isAudioOverride: Boolean?,
+                    outputTemplate: String?,
+                    hlsSafeMode: Boolean,
+                    reinforcedHeaders: Boolean,
+                    youtubePlayerClients: String?,
+                    relaxCodecConstraint: Boolean,
+                    allowThumbnailEmbed: Boolean = true
+                ): YoutubeDLRequest =
                     YoutubeDLRequest(targetUrl).apply {
                         addOption("--newline")
                         addOption("--no-warnings")
@@ -586,7 +597,10 @@ class YoutubeDLMediaEngine @Inject constructor(
                                 addOption("--audio-quality", "0")
                                 if (request.embedMetadata) {
                                     addOption("--embed-metadata")
-                                    if (!request.thumbnailUrl.isNullOrBlank()) {
+                                    if (allowThumbnailEmbed &&
+                                        !request.thumbnailUrl.isNullOrBlank() &&
+                                        YtDlpDownloadPolicy.supportsThumbnailEmbedding(audioFormat)
+                                    ) {
                                         addOption("--embed-thumbnail")
                                     }
                                 }
@@ -603,7 +617,6 @@ class YoutubeDLMediaEngine @Inject constructor(
                             addOption("--merge-output-format", "mp4")
                         }
                     }
-                }
 
                 suspend fun runDownload(
                     useCookies: Boolean,
@@ -611,12 +624,13 @@ class YoutubeDLMediaEngine @Inject constructor(
                     reinforcedHeaders: Boolean = false,
                     youtubePlayerClients: String? = null,
                     relaxCodecConstraint: Boolean = false,
-                    allowAria: Boolean = true
+                    allowAria: Boolean = true,
+                    allowThumbnailEmbed: Boolean = true
                 ): String =
                     if (allowAria && hasAria2c && !hlsSafeMode && !reinforcedHeaders && youtubePlayerClients == null) {
                         try {
                             executeDownloadRequest(
-                                buildReq(true, useCookies, cleanUrl, null, null, false, false, null, relaxCodecConstraint),
+                                buildReq(true, useCookies, cleanUrl, null, null, false, false, null, relaxCodecConstraint, allowThumbnailEmbed),
                                 request.id,
                                 downloadTempDir,
                                 request.selectedFormat.estimatedSizeBytes
@@ -630,7 +644,7 @@ class YoutubeDLMediaEngine @Inject constructor(
                             DiagnosticLogger.record("yt-dlp", "aria2 falló; se reintenta sin aria2", ariaError)
                             try {
                                 executeDownloadRequest(
-                                    buildReq(false, useCookies, cleanUrl, null, null, false, false, null, relaxCodecConstraint),
+                                    buildReq(false, useCookies, cleanUrl, null, null, false, false, null, relaxCodecConstraint, allowThumbnailEmbed),
                                     request.id,
                                     downloadTempDir,
                                     request.selectedFormat.estimatedSizeBytes
@@ -653,7 +667,8 @@ class YoutubeDLMediaEngine @Inject constructor(
                                 hlsSafeMode,
                                 reinforcedHeaders,
                                 youtubePlayerClients,
-                                relaxCodecConstraint
+                                relaxCodecConstraint,
+                                allowThumbnailEmbed
                             ),
                             request.id,
                             downloadTempDir,
@@ -831,7 +846,27 @@ class YoutubeDLMediaEngine @Inject constructor(
                         var latestError: Exception = primaryError
                         var recoveredOutput: String? = null
 
-                        if (YtDlpDownloadPolicy.isHlsRenameOrFragmentError(latestError.message)) {
+                        if (YtDlpDownloadPolicy.isThumbnailPostprocessingError(latestError.message)) {
+                            DiagnosticLogger.record(
+                                "yt-dlp",
+                                "Error al incrustar miniatura en formato de salida; reintentando sin --embed-thumbnail",
+                                latestError
+                            )
+                            try {
+                                recoveredOutput = runDownload(
+                                    useCookies = hasCookies,
+                                    allowAria = false,
+                                    allowThumbnailEmbed = false
+                                )
+                            } catch (ce: CancellationException) {
+                                throw ce
+                            } catch (thumbError: Exception) {
+                                thumbError.addSuppressed(latestError)
+                                latestError = thumbError
+                            }
+                        }
+
+                        if (recoveredOutput == null && YtDlpDownloadPolicy.isHlsRenameOrFragmentError(latestError.message)) {
                             DiagnosticLogger.record("yt-dlp", "Fallo en fragmento HLS; reintentando en modo seguro", latestError)
                             try {
                                 recoveredOutput = runDownload(hasCookies, hlsSafeMode = true)
@@ -1783,6 +1818,7 @@ class YoutubeDLMediaEngine @Inject constructor(
 
 internal object YtDlpDownloadPolicy {
     private val supportedAudioExtensions = setOf("mp3", "m4a", "aac", "flac", "wav")
+    private val thumbnailEmbedSupportedAudioExtensions = setOf("mp3", "m4a", "flac", "ogg", "opus")
     private val INVALID_FILENAME_CHARS_REGEX = Regex("[\\\\/:*?\"<>|]")
     private val WHITESPACE_REGEX = Regex("\\s+")
 
@@ -1796,6 +1832,9 @@ internal object YtDlpDownloadPolicy {
 
     fun normalizeAudioExtension(extension: String): String =
         extension.lowercase(Locale.US).trim().takeIf { it in supportedAudioExtensions } ?: "m4a"
+
+    fun supportsThumbnailEmbedding(audioExtension: String): Boolean =
+        audioExtension.lowercase(Locale.US).trim() in thumbnailEmbedSupportedAudioExtensions
 
     fun resolutionHeight(resolution: String?): Int =
         resolution?.filter(Char::isDigit)?.toIntOrNull()?.coerceIn(144, 4320) ?: 720
@@ -1922,6 +1961,13 @@ internal object YtDlpDownloadPolicy {
         return lower.contains("unable to rename file") ||
             lower.contains(".part-frag") ||
             lower.contains("fragment")
+    }
+
+    fun isThumbnailPostprocessingError(message: String?): Boolean {
+        val lower = message?.lowercase(Locale.US).orEmpty()
+        return lower.contains("supported filetypes for thumbnail embedding") ||
+            lower.contains("embedthumbnail") ||
+            (lower.contains("postprocessing") && lower.contains("thumbnail"))
     }
 
     fun audioFormatSelector(): String = "bestaudio/best"
