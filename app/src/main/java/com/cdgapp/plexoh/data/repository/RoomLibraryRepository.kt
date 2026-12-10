@@ -274,6 +274,10 @@ class RoomLibraryRepository @Inject constructor(
         }
     }
 
+    override suspend fun getAvailableStorageBytes(): Long = withContext(Dispatchers.IO) {
+        queryAvailableStorageBytes()
+    }
+
     override suspend fun verifyAndSyncLocalStorage(pruneMissing: Boolean): StorageSyncResult = withContext(Dispatchers.IO) {
         val completed = downloadDao.getCompletedDownloadsSnapshot()
         val missingIds = mutableListOf<String>()
@@ -297,10 +301,7 @@ class RoomLibraryRepository @Inject constructor(
             missingLocalIds.value = missingIds.toSet()
         }
         
-        val freeSpaceBytes = runCatching {
-            val stat = StatFs(Environment.getExternalStorageDirectory().path)
-            stat.availableBlocksLong * stat.blockSizeLong
-        }.getOrDefault(-1L)
+        val freeSpaceBytes = runCatching { queryAvailableStorageBytes() }.getOrDefault(-1L)
         
         val isLowSpace = freeSpaceBytes in 0..(500 * 1024 * 1024L) // < 500MB
         
@@ -440,6 +441,10 @@ class RoomLibraryRepository @Inject constructor(
     private fun resolvePlexohBaseDir(): File {
         val appDownloads = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
         return File(appDownloads ?: context.filesDir, preferences.state.value.downloadSubfolder.ifBlank { "Plexoh" }).apply { mkdirs() }
+    }
+
+    private fun queryAvailableStorageBytes(): Long {
+        return StatFs(resolvePlexohBaseDir().path).availableBytes
     }
 
     private fun entityToProgress(entity: DownloadItemEntity): DownloadProgress {

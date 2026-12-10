@@ -1,12 +1,11 @@
 package com.cdgapp.plexoh.ui.screens.home
 
 import androidx.annotation.OptIn
-import android.os.Environment
-import android.os.StatFs
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import com.cdgapp.plexoh.capture.CaptureQueueRepository
+import com.cdgapp.plexoh.data.diagnostics.DiagnosticLogger
 import com.cdgapp.plexoh.data.local.FavoriteSiteDao
 import com.cdgapp.plexoh.data.local.FavoriteSiteEntity
 import com.cdgapp.plexoh.data.local.WatchLaterDao
@@ -194,11 +193,16 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private fun getFreeStorageGb(): Double {
+    private suspend fun getFreeStorageGb(): Double {
         return try {
-            val stat = StatFs(Environment.getExternalStorageDirectory().path)
-            (stat.blockSizeLong * stat.availableBlocksLong).toDouble() / (1024.0 * 1024.0 * 1024.0)
-        } catch (e: Exception) { 0.0 }
+            libraryRepository.getAvailableStorageBytes().toDouble() / (1024.0 * 1024.0 * 1024.0)
+        } catch (e: IllegalArgumentException) {
+            DiagnosticLogger.record("HomeViewModel", "No se pudo consultar el almacenamiento disponible", e)
+            cachedFreeStorageGb
+        } catch (e: SecurityException) {
+            DiagnosticLogger.record("HomeViewModel", "No se pudo consultar el almacenamiento disponible", e)
+            cachedFreeStorageGb
+        }
     }
 
     fun onSearchInputChange(value: String) = _uiState.update { it.copy(searchInput = value) }
