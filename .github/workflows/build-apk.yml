@@ -36,7 +36,7 @@ jobs:
           set +o pipefail
           yes | "$sdkmanager_path" --sdk_root="$ANDROID_HOME" --licenses
           set -o pipefail
-          "$sdkmanager_path" --sdk_root="$ANDROID_HOME" "platforms;android-37" "build-tools;37.0.0" "platform-tools"
+          "$sdkmanager_path" --sdk_root="$ANDROID_HOME" "platforms;android-36" "build-tools;36.0.0" "platform-tools"
 
       - name: Compilar APK Debug
         run: ./gradlew --no-daemon assembleDebug

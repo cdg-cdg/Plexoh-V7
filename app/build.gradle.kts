@@ -13,7 +13,7 @@ plugins {
 
 android {
     namespace = "com.cdgapp.plexoh"
-    compileSdk = 37
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.cdgapp.plexoh"
