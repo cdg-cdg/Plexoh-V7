@@ -11,7 +11,6 @@ plugins {
     alias(libs.plugins.kover) apply false
     alias(libs.plugins.dependency.analysis)
     alias(libs.plugins.ben.manes.versions)
-    id("com.google.gms.google-services") version "4.4.2" apply false
 }
 
 tasks.withType<DependencyUpdatesTask>().configureEach {
