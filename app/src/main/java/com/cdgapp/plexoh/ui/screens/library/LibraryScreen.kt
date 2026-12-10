@@ -69,7 +69,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cdgapp.plexoh.domain.model.BiometricLockMode
 import com.cdgapp.plexoh.domain.model.LibraryItem
 import com.cdgapp.plexoh.domain.model.LibrarySortOrder
-import com.cdgapp.plexoh.domain.model.MediaCategory
 import com.cdgapp.plexoh.domain.model.PlatformFilter
 import com.cdgapp.plexoh.domain.model.WatchLaterItem
 import com.cdgapp.plexoh.ui.components.MediaPlayerDialog
@@ -85,7 +84,7 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
     val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
-    val completedItems by viewModel.completedItems.collectAsStateWithLifecycle()
+    val filteredCompleted by viewModel.filteredCompletedItems.collectAsStateWithLifecycle()
     val watchLaterItems by viewModel.watchLaterItems.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val selectedPlatform by viewModel.selectedPlatform.collectAsStateWithLifecycle()
@@ -160,32 +159,6 @@ fun LibraryScreen(
                 dl.resolutionOrCodec.lowercase().contains(queryLower) ||
                 dl.platform.lowercase().contains(queryLower)
             matchesPlatform && matchesSearch
-        }
-    }
-
-    val filteredCompleted = remember(completedItems, selectedTab, selectedPlatform, sortOrder, queryLower) {
-        val list = completedItems.filter { item ->
-            val matchesTab = when (selectedTab) {
-                LibraryFilterTab.ALL -> true
-                LibraryFilterTab.DOWNLOADING -> false
-                LibraryFilterTab.VIDEO -> LibraryFilterHelpers.isVideoItem(item)
-                LibraryFilterTab.MUSIC -> LibraryFilterHelpers.isAudioItem(item)
-                LibraryFilterTab.IMAGES -> LibraryFilterHelpers.isImageItem(item)
-                LibraryFilterTab.BATCHES -> item.isBatchItem || item.category == MediaCategory.BATCH
-                LibraryFilterTab.WATCH_LATER -> false
-            }
-            val matchesPlatform = selectedPlatform.key == null ||
-                item.platform.equals(selectedPlatform.key, ignoreCase = true)
-            val matchesSearch = queryLower.isEmpty() ||
-                item.title.lowercase().contains(queryLower) ||
-                item.resolutionOrCodec.lowercase().contains(queryLower) ||
-                item.platform.lowercase().contains(queryLower)
-            matchesTab && matchesPlatform && matchesSearch
-        }
-        when (sortOrder) {
-            LibrarySortOrder.RECENT -> list.sortedByDescending { it.createdAtMillis }
-            LibrarySortOrder.SIZE_DESC -> list.sortedByDescending { it.sizeBytes }
-            LibrarySortOrder.DURATION_DESC -> list.sortedByDescending { it.durationSeconds }
         }
     }
 

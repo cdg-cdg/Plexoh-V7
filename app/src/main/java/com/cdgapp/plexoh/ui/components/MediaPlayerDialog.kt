@@ -77,6 +77,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -96,6 +97,8 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import coil.compose.AsyncImage
 import com.cdgapp.plexoh.data.diagnostics.DiagnosticLogger
 import com.cdgapp.plexoh.data.playback.MediaMimeResolver
@@ -176,6 +179,7 @@ fun PlexohVideoPlayerOverlay(
 ) {
     val context = LocalContext.current
     val activity = context as? Activity
+    val isLargeScreen = LocalConfiguration.current.smallestScreenWidthDp >= 600
     val uiScope = rememberCoroutineScope()
     val isInPipMode by activityCoordinator.isInPipMode.collectAsStateWithLifecycle()
     val fallbackItemIds by activityCoordinator.libVlcFallbackItemIds.collectAsStateWithLifecycle()
@@ -188,7 +192,8 @@ fun PlexohVideoPlayerOverlay(
     }
     var activeItem by remember(request.item) { mutableStateOf(request.item) }
     var activeIndex by remember(request.item.id, startIndex) { mutableIntStateOf(startIndex) }
-    var resumePositionMs by remember(request.item.id) { mutableLongStateOf(0L) }
+    val resumePositionMs = remember(request.item.id) { AtomicLong(0L) }
+    val resumePlayWhenReady = remember(request.item.id) { AtomicBoolean(true) }
 
     var isFullscreen by remember(request.item.id) { mutableStateOf(false) }
     var fillScreenZoom by remember(request.item.id) { mutableStateOf(false) }
@@ -198,9 +203,16 @@ fun PlexohVideoPlayerOverlay(
     var techInfo by remember { mutableStateOf<MediaTechnicalInfo?>(null) }
 
     val handleActiveItemChanged: (LibraryItem) -> Unit = { changed ->
+        if (activeItem.id != changed.id) resumePositionMs.set(0L)
         activeItem = changed
         val idx = items.indexOfFirst { it.id == changed.id }
         if (idx >= 0) activeIndex = idx
+    }
+    val onVideoPositionChanged: (String, Long) -> Unit = { itemId, positionMs ->
+        if (itemId == activeItem.id) resumePositionMs.set(positionMs.coerceAtLeast(0L))
+    }
+    val onPlaybackStateChanged: (Boolean) -> Unit = { playWhenReady ->
+        resumePlayWhenReady.set(playWhenReady)
     }
 
     val isAudioOnly = remember(activeItem) {
@@ -246,12 +258,12 @@ fun PlexohVideoPlayerOverlay(
     }
 
     // Manage adaptive fullscreen orientation & system bars cleanly
-    DisposableEffect(isFullscreen, forceLandscape, isInPipMode, activity) {
+    DisposableEffect(isFullscreen, forceLandscape, isInPipMode, isLargeScreen, activity) {
         if (activity != null && isFullscreen && !isInPipMode) {
             val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
-            if (forceLandscape) {
+            if (forceLandscape && !isLargeScreen) {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
             } else {
                 activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -322,13 +334,19 @@ fun PlexohVideoPlayerOverlay(
                 onActiveItemChanged = handleActiveItemChanged,
                 onError = request.onError,
                 resolveUri = ::resolvePlayableUri,
-                initialPositionMs = resumePositionMs,
+                getInitialPositionMs = { resumePositionMs.get() },
+                getInitialPlayWhenReady = { resumePlayWhenReady.get() },
+                onPositionChanged = onVideoPositionChanged,
+                onPlaybackStateChanged = onPlaybackStateChanged,
                 onVideoMetricsUpdated = { liveMetrics = it }
             )
         } else {
             PlexohVideoPlayerPanel(
                 items = items,
                 initialIndex = activeIndex,
+                playbackRequestId = request.item.id,
+                getInitialPositionMs = { resumePositionMs.get() },
+                getInitialPlayWhenReady = { resumePlayWhenReady.get() },
                 headers = request.headers,
                 playbackSpeed = playbackSpeed,
                 isInPipMode = true,
@@ -336,8 +354,10 @@ fun PlexohVideoPlayerOverlay(
                 onActiveItemChanged = handleActiveItemChanged,
                 onError = request.onError,
                 resolveUri = ::resolvePlayableUri,
+                onPositionChanged = onVideoPositionChanged,
+                onPlaybackStateChanged = onPlaybackStateChanged,
                 onCodecFallbackToLibVlc = { posMs ->
-                    resumePositionMs = posMs
+                    resumePositionMs.set(posMs.coerceAtLeast(0L))
                     activityCoordinator.markMedia3CodecFallback(activeItem.id)
                 },
                 onVideoMetricsUpdated = { liveMetrics = it }
@@ -362,7 +382,10 @@ fun PlexohVideoPlayerOverlay(
                     onActiveItemChanged = handleActiveItemChanged,
                     onError = request.onError,
                     resolveUri = ::resolvePlayableUri,
-                    initialPositionMs = resumePositionMs,
+                    getInitialPositionMs = { resumePositionMs.get() },
+                    getInitialPlayWhenReady = { resumePlayWhenReady.get() },
+                    onPositionChanged = onVideoPositionChanged,
+                    onPlaybackStateChanged = onPlaybackStateChanged,
                     isFullscreen = true,
                     fillScreenZoom = fillScreenZoom,
                     onToggleFullscreen = ::toggleFullscreen,
@@ -375,6 +398,9 @@ fun PlexohVideoPlayerOverlay(
                 PlexohVideoPlayerPanel(
                     items = items,
                     initialIndex = activeIndex,
+                    playbackRequestId = request.item.id,
+                    getInitialPositionMs = { resumePositionMs.get() },
+                    getInitialPlayWhenReady = { resumePlayWhenReady.get() },
                     headers = request.headers,
                     playbackSpeed = playbackSpeed,
                     isInPipMode = false,
@@ -382,8 +408,10 @@ fun PlexohVideoPlayerOverlay(
                     onActiveItemChanged = handleActiveItemChanged,
                     onError = request.onError,
                     resolveUri = ::resolvePlayableUri,
+                    onPositionChanged = onVideoPositionChanged,
+                    onPlaybackStateChanged = onPlaybackStateChanged,
                     onCodecFallbackToLibVlc = { posMs ->
-                        resumePositionMs = posMs
+                        resumePositionMs.set(posMs.coerceAtLeast(0L))
                         activityCoordinator.markMedia3CodecFallback(activeItem.id)
                     },
                     isFullscreen = true,
@@ -592,7 +620,10 @@ fun PlexohVideoPlayerOverlay(
                         onActiveItemChanged = handleActiveItemChanged,
                         onError = request.onError,
                         resolveUri = ::resolvePlayableUri,
-                        initialPositionMs = resumePositionMs,
+                        getInitialPositionMs = { resumePositionMs.get() },
+                        getInitialPlayWhenReady = { resumePlayWhenReady.get() },
+                        onPositionChanged = onVideoPositionChanged,
+                        onPlaybackStateChanged = onPlaybackStateChanged,
                         isFullscreen = false,
                         fillScreenZoom = fillScreenZoom,
                         onToggleFullscreen = ::toggleFullscreen,
@@ -605,6 +636,9 @@ fun PlexohVideoPlayerOverlay(
                     PlexohVideoPlayerPanel(
                         items = items,
                         initialIndex = activeIndex,
+                        playbackRequestId = request.item.id,
+                        getInitialPositionMs = { resumePositionMs.get() },
+                        getInitialPlayWhenReady = { resumePlayWhenReady.get() },
                         headers = request.headers,
                         playbackSpeed = playbackSpeed,
                         isInPipMode = false,
@@ -612,8 +646,10 @@ fun PlexohVideoPlayerOverlay(
                         onActiveItemChanged = handleActiveItemChanged,
                         onError = request.onError,
                         resolveUri = ::resolvePlayableUri,
+                        onPositionChanged = onVideoPositionChanged,
+                        onPlaybackStateChanged = onPlaybackStateChanged,
                         onCodecFallbackToLibVlc = { posMs ->
-                            resumePositionMs = posMs
+                            resumePositionMs.set(posMs.coerceAtLeast(0L))
                             activityCoordinator.markMedia3CodecFallback(activeItem.id)
                         },
                         isFullscreen = false,

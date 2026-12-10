@@ -1,8 +1,6 @@
 package com.cdgapp.plexoh.ui.screens.home
 
 import androidx.annotation.OptIn
-import android.os.Environment
-import android.os.StatFs
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
@@ -35,7 +33,7 @@ import kotlinx.coroutines.Job
 import okhttp3.OkHttpClient
 
 data class SystemStatusInfo(
-    val freeStorageGb: Double = 0.0,
+    val freeStorageGb: Double? = null,
     val ytdlpStatus: EngineStatus = EngineStatus("yt-dlp", "Cargando", "Desconocido"),
     val newPipeStatus: EngineStatus = EngineStatus("NewPipe", "Cargando", "Nativo"),
     val blockedCount: Int = 0
@@ -151,7 +149,7 @@ class HomeViewModel @Inject constructor(
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     @Volatile
-    private var cachedFreeStorageGb: Double = 0.0
+    private var cachedFreeStorageGb: Double? = null
     @Volatile
     private var lastStorageProbeMillis: Long = 0L
     @Volatile
@@ -194,12 +192,8 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private fun getFreeStorageGb(): Double {
-        return try {
-            val stat = StatFs(Environment.getExternalStorageDirectory().path)
-            (stat.blockSizeLong * stat.availableBlocksLong).toDouble() / (1024.0 * 1024.0 * 1024.0)
-        } catch (e: Exception) { 0.0 }
-    }
+    private suspend fun getFreeStorageGb(): Double? =
+        libraryRepository.getAvailableStorageBytes()?.toDouble()?.div(1024.0 * 1024.0 * 1024.0)
 
     fun onSearchInputChange(value: String) = _uiState.update { it.copy(searchInput = value) }
 

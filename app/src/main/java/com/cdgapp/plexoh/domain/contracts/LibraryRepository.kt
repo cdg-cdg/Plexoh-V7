@@ -49,6 +49,7 @@ interface LibraryRepository {
     fun retryDownload(downloadId: String)
     fun retryDownloadWithAlternateEngine(downloadId: String)
     fun cancelDownload(downloadId: String)
+    suspend fun getAvailableStorageBytes(): Long?
     suspend fun verifyAndSyncLocalStorage(pruneMissing: Boolean = false): StorageSyncResult
     suspend fun regenerateThumbnails(onlyMissingOrBlack: Boolean = true): ThumbnailRegenerationResult
 }
