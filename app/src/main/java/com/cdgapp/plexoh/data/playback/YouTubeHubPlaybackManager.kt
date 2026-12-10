@@ -142,7 +142,7 @@ class YouTubeHubPlaybackManager @Inject constructor(
                     0 -> DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(3_000L)
                     1 -> DefaultPreloadManager.PreloadStatus.specifiedRangeLoaded(2_500L)
                     2 -> DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_SOURCE_PREPARED
-                    else -> null
+                    else -> DefaultPreloadManager.PreloadStatus.PRELOAD_STATUS_NOT_PRELOADED
                 }
             }
 
