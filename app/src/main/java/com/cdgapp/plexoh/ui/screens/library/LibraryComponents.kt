@@ -10,6 +10,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.cdgapp.plexoh.domain.model.DownloadProgress
 import com.cdgapp.plexoh.domain.model.DownloadStatus
@@ -32,6 +34,9 @@ import com.cdgapp.plexoh.domain.model.StorageSyncResult
 import com.cdgapp.plexoh.domain.model.ThumbnailRegenerationResult
 import com.cdgapp.plexoh.domain.model.WatchLaterItem
 import com.cdgapp.plexoh.ui.theme.PlexohColors
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 @Composable
 fun BiometricLockGate(
@@ -300,13 +305,23 @@ internal fun WatchLaterCard(
 
 @Composable
 internal fun ActiveDownloadCard(
-    download: DownloadProgress,
+    downloadId: String,
+    activeDownloads: StateFlow<List<DownloadProgress>>,
     onPause: () -> Unit,
     onRetry: () -> Unit,
     onRetryAlternateEngine: () -> Unit,
     onOpenLogin: (String) -> Unit,
     onCancel: () -> Unit
 ) {
+    val downloadFlow = remember(activeDownloads, downloadId) {
+        activeDownloads
+            .map { downloads -> downloads.firstOrNull { it.downloadId == downloadId } }
+            .distinctUntilChanged()
+    }
+    val download = downloadFlow.collectAsStateWithLifecycle(
+        initialValue = activeDownloads.value.firstOrNull { it.downloadId == downloadId }
+    ).value ?: return
+
     val isFailed = download.status == DownloadStatus.FAILED
     val isPaused = download.status == DownloadStatus.PAUSED
     val isDownloading = download.status == DownloadStatus.DOWNLOADING ||

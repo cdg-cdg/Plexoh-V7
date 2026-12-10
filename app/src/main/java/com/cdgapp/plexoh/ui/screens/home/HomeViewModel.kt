@@ -92,6 +92,10 @@ class HomeViewModel @Inject constructor(
     private var lastAnalyzedClipboardUrl: String? = null
 
     val activeDownloads: StateFlow<List<DownloadProgress>> = libraryRepository.activeDownloads
+    val hasActiveDownloads: StateFlow<Boolean> = activeDownloads
+        .map { it.isNotEmpty() }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
     val completedItems: StateFlow<List<LibraryItem>> = libraryRepository.completedItems
     val localMusicItems: StateFlow<List<LibraryItem>> = libraryRepository.completedItems
         .map { items -> items.filter(LibraryFilterHelpers::isAudioItem) }
@@ -448,7 +452,7 @@ class HomeViewModel @Inject constructor(
                 if (recordHistory) preferences.addMusicSearchHistory(query)
                 _uiState.update {
                     it.copy(
-                        musicSearchResults = page.items,
+                        musicSearchResults = page.items.distinctBy { it.sourceUrl },
                         musicNextPageToken = page.nextPageToken,
                         musicSearchHistory = preferences.getMusicSearchHistory()
                     )
@@ -483,7 +487,7 @@ class HomeViewModel @Inject constructor(
                                 val knownUrls = current.musicSearchResults.mapTo(HashSet()) { it.sourceUrl }
                                 current.copy(
                                     musicSearchResults = current.musicSearchResults +
-                                        page.items.filter { it.sourceUrl !in knownUrls },
+                                        page.items.filter { knownUrls.add(it.sourceUrl) },
                                     musicNextPageToken = page.nextPageToken
                                 )
                             }

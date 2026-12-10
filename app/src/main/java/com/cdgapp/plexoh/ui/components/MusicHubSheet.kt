@@ -609,7 +609,7 @@ private fun ColumnScope.ResultsListView(
         contentPadding = PaddingValues(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        itemsIndexed(results, key = { index, item -> "${item.sourceUrl}_$index" }) { index, item ->
+        itemsIndexed(results, key = { _, item -> item.sourceUrl }) { index, item ->
             val isCurrent = playbackState.currentTrack?.sourceUrl == item.sourceUrl
             val isPlaying = isCurrent && playbackState.isPlaying
             val isSelected = item.sourceUrl in selectedIds

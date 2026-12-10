@@ -83,7 +83,8 @@ fun LibraryScreen(
     onOpenBrowserForAuth: (String) -> Unit = {},
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
-    val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
+    val activeDownloadCount by viewModel.activeDownloadCount.collectAsStateWithLifecycle()
+    val filteredActiveDownloadIds by viewModel.filteredActiveDownloadIds.collectAsStateWithLifecycle()
     val filteredCompleted by viewModel.filteredCompletedItems.collectAsStateWithLifecycle()
     val watchLaterItems by viewModel.watchLaterItems.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
@@ -150,18 +151,6 @@ fun LibraryScreen(
     }
 
     val queryLower = searchQuery.trim().lowercase()
-    val filteredActiveDownloads = remember(activeDownloads, selectedPlatform, queryLower) {
-        activeDownloads.filter { dl ->
-            val matchesPlatform = selectedPlatform.key == null ||
-                dl.platform.equals(selectedPlatform.key, ignoreCase = true)
-            val matchesSearch = queryLower.isEmpty() ||
-                dl.title.lowercase().contains(queryLower) ||
-                dl.resolutionOrCodec.lowercase().contains(queryLower) ||
-                dl.platform.lowercase().contains(queryLower)
-            matchesPlatform && matchesSearch
-        }
-    }
-
     val distinctPlaylists = remember(watchLaterItems) {
         listOf("Todas") + watchLaterItems.map { it.playlistName }.distinct()
     }
@@ -399,8 +388,8 @@ fun LibraryScreen(
             ) {
                 tabs.forEach { tab ->
                     val labelText = when {
-                        tab == LibraryFilterTab.DOWNLOADING && activeDownloads.isNotEmpty() ->
-                            "${tab.label} (${activeDownloads.size})"
+                        tab == LibraryFilterTab.DOWNLOADING && activeDownloadCount > 0 ->
+                            "${tab.label} ($activeDownloadCount)"
                         tab == LibraryFilterTab.WATCH_LATER && watchLaterItems.isNotEmpty() ->
                             "${tab.label} (${watchLaterItems.size})"
                         else -> tab.label
@@ -431,24 +420,25 @@ fun LibraryScreen(
                     ) {
                         item(key = "downloading_header") {
                             Text(
-                                text = "En cola y descargando (${filteredActiveDownloads.size})",
+                            text = "En cola y descargando (${filteredActiveDownloadIds.size})",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = PlexohColors.ElectricCyan
                             )
                         }
-                        if (filteredActiveDownloads.isEmpty()) {
+                        if (filteredActiveDownloadIds.isEmpty()) {
                             item(key = "empty_downloading") {
                                 EmptyLibraryCard("No hay archivos en cola ni descargándose actualmente.")
                             }
                         } else {
-                            items(filteredActiveDownloads, key = { "active_only_${it.downloadId}" }) { download ->
+                        items(filteredActiveDownloadIds, key = { "active_only_$it" }) { downloadId ->
                                 ActiveDownloadCard(
-                                    download = download,
-                                    onPause = { viewModel.pauseDownload(download.downloadId) },
-                                    onRetry = { viewModel.retryDownload(download.downloadId) },
-                                    onRetryAlternateEngine = { viewModel.retryWithAlternateEngine(download.downloadId) },
+                                downloadId = downloadId,
+                                activeDownloads = viewModel.activeDownloads,
+                                onPause = { viewModel.pauseDownload(downloadId) },
+                                onRetry = { viewModel.retryDownload(downloadId) },
+                                onRetryAlternateEngine = { viewModel.retryWithAlternateEngine(downloadId) },
                                     onOpenLogin = onOpenBrowserForAuth,
-                                    onCancel = { viewModel.cancelDownload(download.downloadId) }
+                                onCancel = { viewModel.cancelDownload(downloadId) }
                                 )
                             }
                         }
@@ -561,7 +551,7 @@ fun LibraryScreen(
                             }
                         }
                     }
-                } else if (isWide && selectedTab == LibraryFilterTab.ALL && filteredActiveDownloads.isNotEmpty()) {
+                } else if (isWide && selectedTab == LibraryFilterTab.ALL && filteredActiveDownloadIds.isNotEmpty()) {
                     Row(
                         modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(16.dp)
@@ -573,19 +563,20 @@ fun LibraryScreen(
                         ) {
                             item(key = "active_header_wide") {
                                 Text(
-                                    text = "Descargando (${filteredActiveDownloads.size})",
+                                    text = "Descargando (${filteredActiveDownloadIds.size})",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = PlexohColors.ElectricCyan
                                 )
                             }
-                            items(filteredActiveDownloads, key = { "active_wide_${it.downloadId}" }) { download ->
+                            items(filteredActiveDownloadIds, key = { "active_wide_$it" }) { downloadId ->
                                 ActiveDownloadCard(
-                                    download = download,
-                                    onPause = { viewModel.pauseDownload(download.downloadId) },
-                                    onRetry = { viewModel.retryDownload(download.downloadId) },
-                                    onRetryAlternateEngine = { viewModel.retryWithAlternateEngine(download.downloadId) },
+                                    downloadId = downloadId,
+                                    activeDownloads = viewModel.activeDownloads,
+                                    onPause = { viewModel.pauseDownload(downloadId) },
+                                    onRetry = { viewModel.retryDownload(downloadId) },
+                                    onRetryAlternateEngine = { viewModel.retryWithAlternateEngine(downloadId) },
                                     onOpenLogin = onOpenBrowserForAuth,
-                                    onCancel = { viewModel.cancelDownload(download.downloadId) }
+                                    onCancel = { viewModel.cancelDownload(downloadId) }
                                 )
                             }
                         }
@@ -639,7 +630,7 @@ fun LibraryScreen(
                             }
                         }
 
-                        if (selectedTab == LibraryFilterTab.ALL && filteredActiveDownloads.isNotEmpty()) {
+                        if (selectedTab == LibraryFilterTab.ALL && filteredActiveDownloadIds.isNotEmpty()) {
                             item(key = "active_banner_all") {
                                 OutlinedButton(
                                     onClick = { viewModel.selectTab(LibraryFilterTab.DOWNLOADING) },
@@ -651,7 +642,7 @@ fun LibraryScreen(
                                     Icon(Icons.Rounded.DownloadForOffline, null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        "Descargando (${filteredActiveDownloads.size}) • Toca para gestionar cola",
+                                        "Descargando (${filteredActiveDownloadIds.size}) • Toca para gestionar cola",
                                         fontWeight = FontWeight.Bold
                                     )
                                 }

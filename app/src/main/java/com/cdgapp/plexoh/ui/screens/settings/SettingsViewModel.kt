@@ -19,11 +19,15 @@ import com.cdgapp.plexoh.data.preferences.PlexohSettingsState
 import com.cdgapp.plexoh.domain.model.*
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -49,6 +53,17 @@ class SettingsViewModel @Inject constructor(
     val libraryComponents: StateFlow<List<LibraryComponentInfo>> = libraryUpdateManager.components
     val isCheckingUpdates: StateFlow<Boolean> = libraryUpdateManager.isCheckingAll
     val diagnosticLogs: StateFlow<String> = diagnosticLogger.logs
+    val diagnosticLogLines: StateFlow<List<String>> = diagnosticLogger.logs
+        .map { logs ->
+            if (logs.isBlank()) listOf("Sin eventos registrados.")
+            else logs.trimEnd().lines()
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            listOf("Sin eventos registrados.")
+        )
 
     private val _uiState = MutableStateFlow(SettingsUiState())
     val uiState: StateFlow<SettingsUiState> = _uiState.asStateFlow()

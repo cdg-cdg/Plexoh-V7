@@ -1447,6 +1447,9 @@ private fun HubStartupCategorySetting(
 ) {
     var expanded by remember { mutableStateOf(false) }
     var newSuggestionText by remember { mutableStateOf("") }
+    val uniqueCustomSuggestions = remember(customSuggestions) {
+        customSuggestions.distinctBy { it.lowercase() }
+    }
     val selectedLabel = categories.firstOrNull { it.query.equals(selectedStartup, ignoreCase = true) }?.label
         ?: selectedStartup.ifBlank { "Tendencias" }
 
@@ -1520,9 +1523,12 @@ private fun HubStartupCategorySetting(
                 Text("Fijar", color = PlexohColors.OnCyan, fontSize = 12.sp)
             }
         }
-        if (customSuggestions.isNotEmpty()) {
+        if (uniqueCustomSuggestions.isNotEmpty()) {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                itemsIndexed(customSuggestions, key = { idx, topic -> "${topic.lowercase()}_$idx" }) { _, topic ->
+                itemsIndexed(
+                    uniqueCustomSuggestions,
+                    key = { _, topic -> topic.lowercase() }
+                ) { _, topic ->
                     InputChip(
                         selected = topic.equals(selectedStartup, ignoreCase = true),
                         onClick = { onSelectStartup(topic) },
@@ -1677,7 +1683,7 @@ private fun VideoResultsList(
             }
         }
 
-        itemsIndexed(uniqueItems, key = { idx, item -> "${item.sourceUrl}_$idx" }) { index, item ->
+        itemsIndexed(uniqueItems, key = { _, item -> item.sourceUrl }) { index, item ->
             if (index >= uniqueItems.lastIndex - 4) {
                 LaunchedEffect(uniqueItems.size, index) { onReachEnd(index) }
             }
@@ -3808,6 +3814,9 @@ private fun YouTubeHubChannelsSectionView(
     onSelectChannel: (FollowedYouTubeChannel) -> Unit,
     onUnfollow: (FollowedYouTubeChannel) -> Unit
 ) {
+    val uniqueChannels = remember(channels) {
+        channels.distinctBy { it.url.lowercase() }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(Color(0xFF0F0F0F)),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (hasMiniPlayer) 96.dp else 24.dp),
@@ -3815,13 +3824,13 @@ private fun YouTubeHubChannelsSectionView(
     ) {
         item(key = "channels_header") {
             Text(
-                text = "Canales seguidos (${channels.size})",
+                text = "Canales seguidos (${uniqueChannels.size})",
                 style = MaterialTheme.typography.titleMedium,
                 color = Color.White,
                 fontWeight = FontWeight.Bold
             )
         }
-        if (channels.isEmpty()) {
+        if (uniqueChannels.isEmpty()) {
             item(key = "channels_empty") {
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -3838,7 +3847,7 @@ private fun YouTubeHubChannelsSectionView(
                 }
             }
         } else {
-            itemsIndexed(channels, key = { idx, ch -> "${ch.url}_$idx" }) { _, channel ->
+            itemsIndexed(uniqueChannels, key = { _, channel -> channel.url.lowercase() }) { _, channel ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF181818)),
@@ -3934,7 +3943,7 @@ private fun YouTubeHubSavedSectionView(
                 }
             }
         } else {
-            itemsIndexed(items, key = { idx, entry -> "${entry.id}_$idx" }) { index, entry ->
+            itemsIndexed(items, key = { _, entry -> entry.id }) { index, entry ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF181818)),
@@ -4037,7 +4046,7 @@ private fun YouTubeHubHistorySectionView(
                 }
             }
         } else {
-            itemsIndexed(history, key = { idx, entry -> "${entry.sourceUrl}_$idx" }) { _, entry ->
+            itemsIndexed(history, key = { _, entry -> entry.sourceUrl }) { _, entry ->
                 val durationMs = (entry.durationSeconds * 1000L).coerceAtLeast(1L)
                 val progress = if (entry.durationSeconds > 0L) {
                     (entry.positionMillis.toFloat() / durationMs).coerceIn(0f, 1f)

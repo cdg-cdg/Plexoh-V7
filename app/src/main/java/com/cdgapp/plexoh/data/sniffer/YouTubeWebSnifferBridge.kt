@@ -17,6 +17,7 @@ import com.cdgapp.plexoh.data.engines.newpipe.ShortPlaybackSources
 import com.cdgapp.plexoh.data.engines.newpipe.YouTubeVideoVariant
 import com.cdgapp.plexoh.domain.model.StreamProtocol
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.IOException
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,12 +25,15 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONException
 import org.json.JSONObject
 
 @Singleton
@@ -85,17 +89,40 @@ class YouTubeWebSnifferBridge @Inject constructor(
             }
         } catch (ce: CancellationException) {
             throw ce
-        } catch (err: Throwable) {
+        } catch (err: Exception) {
             DiagnosticLogger.record("YouTubeHub/WebSniffer", "WebView sniffer falló para $cleanUrl", err)
             null
         }
-        if (sniffedManifest == null) return null
+        if (sniffedManifest == null) {
+            DiagnosticLogger.record(
+                "YouTubeHub/WebSniffer",
+                "No se detectó un manifiesto HLS/DASH para $cleanUrl"
+            )
+            return null
+        }
 
         val manifestUrl = sniffedManifest.url
-        val resolvedVariants = withContext(Dispatchers.IO) {
-            buildVariantsFromManifest(cleanUrl, manifestUrl, sniffedManifest.protocol, maxHeight)
+        val resolvedVariants = try {
+            withContext(Dispatchers.IO) {
+                buildVariantsFromManifest(cleanUrl, manifestUrl, sniffedManifest.protocol, maxHeight)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Exception) {
+            DiagnosticLogger.record(
+                "YouTubeHub/WebSniffer",
+                "No se pudieron resolver variantes para $cleanUrl",
+                err
+            )
+            return null
         }
-        if (resolvedVariants.isEmpty()) return null
+        if (resolvedVariants.isEmpty()) {
+            DiagnosticLogger.record(
+                "YouTubeHub/WebSniffer",
+                "El manifiesto no produjo variantes para $cleanUrl"
+            )
+            return null
+        }
 
         val mergedVariants = mergeVariants(existing?.availableVariants.orEmpty(), resolvedVariants)
         val bestVariant = mergedVariants.firstOrNull() ?: return null
@@ -134,13 +161,17 @@ class YouTubeWebSnifferBridge @Inject constructor(
                 val headers = buildSnifferHeaders(targetUrl)
                 val acceptManifest: (String, StreamProtocol) -> Unit = { url, protocol ->
                     if (!resultDeferred.isCompleted) {
-                        streamSnifferEngine.inspectNetworkRequest(
-                            url = url,
-                            mimeType = if (protocol == StreamProtocol.HLS) MIME_HLS else MIME_DASH,
-                            headers = headers,
-                            sourceTitle = "YouTube Hub Sniffer"
-                        )
-                        resultDeferred.complete(SniffedManifest(url, protocol))
+                        try {
+                            streamSnifferEngine.inspectNetworkRequest(
+                                url = url,
+                                mimeType = if (protocol == StreamProtocol.HLS) MIME_HLS else MIME_DASH,
+                                headers = headers,
+                                sourceTitle = "YouTube Hub Sniffer"
+                            )
+                            resultDeferred.complete(SniffedManifest(url, protocol))
+                        } catch (error: Exception) {
+                            resultDeferred.completeExceptionally(error)
+                        }
                     }
                 }
 
@@ -186,25 +217,29 @@ class YouTubeWebSnifferBridge @Inject constructor(
                 resultDeferred.await()
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Throwable) {
-                null
             } finally {
                 probeJob.cancel()
                 withContext(NonCancellable + Dispatchers.Main.immediate) {
-                    runCatching {
+                    try {
                         webView?.apply {
                             stopLoading()
                             loadUrl("about:blank")
                             removeJavascriptInterface("PlexohYtSniffer")
                             destroy()
                         }
+                    } catch (error: Exception) {
+                        DiagnosticLogger.record(
+                            "YouTubeHub/WebSniffer",
+                            "No se pudo liberar el WebView auxiliar",
+                            error
+                        )
                     }
                 }
             }
         }
 
     private fun syncCookiesToWebView(targetUrl: String) {
-        runCatching {
+        try {
             val webCookieManager = CookieManager.getInstance()
             webCookieManager.setAcceptCookie(true)
             val combined = cookieManager.getCombinedCookieHeader(targetUrl).orEmpty()
@@ -219,17 +254,23 @@ class YouTubeWebSnifferBridge @Inject constructor(
                     webCookieManager.flush()
                 }
             }
+        } catch (error: Exception) {
+            DiagnosticLogger.record(
+                "YouTubeHub/WebSniffer",
+                "No se pudieron sincronizar cookies para $targetUrl",
+                error
+            )
         }
     }
 
-    private fun buildVariantsFromManifest(
+    private suspend fun buildVariantsFromManifest(
         pageUrl: String,
         manifestUrl: String,
         protocol: StreamProtocol,
         maxHeight: Int
     ): List<YouTubeVideoVariant> {
         val cookieHeader = cookieManager.getCombinedCookieHeader(pageUrl)
-        val body = runCatching {
+        val body = try {
             val request = Request.Builder()
                 .url(manifestUrl)
                 .header("User-Agent", DESKTOP_USER_AGENT)
@@ -241,9 +282,25 @@ class YouTubeWebSnifferBridge @Inject constructor(
                 }
                 .build()
             httpClient.newCall(request).execute().use { resp ->
-                if (!resp.isSuccessful) "" else resp.body?.string()?.take(262_144).orEmpty()
+                if (!resp.isSuccessful) {
+                    DiagnosticLogger.record(
+                        "YouTubeHub/WebSniffer",
+                        "El manifiesto respondió HTTP ${resp.code}: $manifestUrl"
+                    )
+                    ""
+                } else {
+                    resp.body?.string()?.take(262_144).orEmpty()
+                }
             }
-        }.getOrDefault("")
+        } catch (error: IOException) {
+            currentCoroutineContext().ensureActive()
+            DiagnosticLogger.record(
+                "YouTubeHub/WebSniffer",
+                "No se pudo descargar el manifiesto $manifestUrl",
+                error
+            )
+            ""
+        }
 
         return when (protocol) {
             StreamProtocol.HLS -> {
@@ -340,13 +397,15 @@ class YouTubeWebSnifferBridge @Inject constructor(
     }
 
     internal fun extractManifestUrlsFromPlayerJson(playerJsonRaw: String): Pair<String?, String?> =
-        runCatching {
+        try {
             val root = JSONObject(playerJsonRaw)
             val streaming = root.optJSONObject("streamingData") ?: root
             val hls = streaming.optString("hlsManifestUrl").trim().takeIf { it.startsWith("http", true) }
             val dash = streaming.optString("dashManifestUrl").trim().takeIf { it.startsWith("http", true) }
             hls to dash
-        }.getOrDefault(null to null)
+        } catch (_: JSONException) {
+            null to null
+        }
 
     companion object {
         private const val DEFAULT_SNIFF_TIMEOUT_MS = 10_000L

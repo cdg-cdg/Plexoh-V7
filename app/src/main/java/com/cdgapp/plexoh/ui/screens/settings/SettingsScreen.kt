@@ -93,6 +93,7 @@ import com.cdgapp.plexoh.data.preferences.DefaultSearchEngine
 import com.cdgapp.plexoh.domain.model.*
 import com.cdgapp.plexoh.ui.theme.PlexohColors
 import com.cdgapp.plexoh.ui.theme.plexohPalettePreview
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -109,7 +110,6 @@ fun SettingsScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val diagnosticLogs by viewModel.diagnosticLogs.collectAsStateWithLifecycle()
 
     val cookieFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -696,40 +696,14 @@ fun SettingsScreen(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        val logLines = remember(diagnosticLogs) {
-                            if (diagnosticLogs.isBlank()) listOf("Sin eventos registrados.")
-                            else diagnosticLogs.trimEnd().lines()
-                        }
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(190.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            color = PlexohColors.Background,
-                            border = BorderStroke(1.dp, PlexohColors.BorderSubtle)
-                        ) {
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                items(logLines) { line ->
-                                    Text(
-                                        text = line,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = PlexohColors.ElectricCyan
-                                    )
-                                }
-                            }
-                        }
+                        DiagnosticLogViewer(viewModel.diagnosticLogLines)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    clipboard.setText(AnnotatedString(diagnosticLogs))
+                                    clipboard.setText(AnnotatedString(viewModel.diagnosticLogs.value))
                                     viewModel.notifyFeedback("Log copiado")
                                 },
                                 modifier = Modifier.weight(1f)
@@ -759,6 +733,34 @@ fun SettingsScreen(
             onDismiss = viewModel::dismissPasteCookiesDialog,
             onImport = viewModel::importRawCookies
         )
+    }
+}
+
+@Composable
+private fun DiagnosticLogViewer(logLines: StateFlow<List<String>>) {
+    val lines by logLines.collectAsStateWithLifecycle()
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(190.dp),
+        shape = RoundedCornerShape(10.dp),
+        color = PlexohColors.Background,
+        border = BorderStroke(1.dp, PlexohColors.BorderSubtle)
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            items(lines) { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = PlexohColors.ElectricCyan
+                )
+            }
+        }
     }
 }
 

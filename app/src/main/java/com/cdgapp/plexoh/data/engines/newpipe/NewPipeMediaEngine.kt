@@ -805,29 +805,40 @@ class NewPipeMediaEngine @Inject constructor(
     }
 
     suspend fun resolveShortPlaybackSources(videoUrl: String): Result<ShortPlaybackSources> = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val cleanUrl = videoUrl.trim()
             val preferAvc = preferences.state.value.preferAvcCompatibility
-            playbackCache["$cleanUrl|avc=$preferAvc"]?.takeIf { it.isFresh() }?.let { return@runCatching it.value }
+            playbackCache["$cleanUrl|avc=$preferAvc"]?.takeIf { it.isFresh() }?.let {
+                return@withContext Result.success(it.value)
+            }
             ensureInitialized()
             val maxPlayerHeight = if (preferAvc) 1080 else 2160
-            val newPipeResult = runCatching {
-                extractNewPipePlaybackSources(cleanUrl, preferAvc, maxPlayerHeight)
+            val newPipeResult = try {
+                Result.success(
+                    extractNewPipePlaybackSources(cleanUrl, preferAvc, maxPlayerHeight)
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (error: Exception) {
+                Result.failure(error)
             }
             var sources = newPipeResult.getOrNull()
             var maxResolvedHeight = sources?.availableVariants?.maxOfOrNull { it.height } ?: 0
             var needsQualityOrFallback = sources == null || maxResolvedHeight <= 360 || sources.availableVariants.isEmpty()
 
             if (needsQualityOrFallback) {
-                val sniffed = runCatching {
+                val sniffed = try {
                     youtubeWebSnifferBridge.captureManifestStreams(
                         videoUrl = cleanUrl,
                         existing = sources,
                         maxHeight = maxPlayerHeight
                     )
-                }.onFailure { err ->
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Exception) {
                     DiagnosticLogger.record("NewPipe/WebSniffer", "Nivel 2 WebView Sniffer falló para $cleanUrl", err)
-                }.getOrNull()
+                    null
+                }
                 if (sniffed != null) {
                     sources = sniffed
                     maxResolvedHeight = sniffed.availableVariants.maxOfOrNull { it.height } ?: 0
@@ -836,11 +847,14 @@ class NewPipeMediaEngine @Inject constructor(
             }
 
             if (needsQualityOrFallback) {
-                val upgraded = runCatching {
+                val upgraded = try {
                     resolveShortPlaybackViaYtDlp(cleanUrl, preferAvc, maxPlayerHeight, sources)
-                }.onFailure { err ->
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (err: Exception) {
                     DiagnosticLogger.record("NewPipe/yt-dlp", "Fallback playback falló para $cleanUrl", err)
-                }.getOrNull()
+                    null
+                }
                 if (upgraded != null) {
                     sources = upgraded
                 } else if (sources == null) {
@@ -851,7 +865,11 @@ class NewPipeMediaEngine @Inject constructor(
             val finalSources = requireNotNull(sources)
             playbackCache["$cleanUrl|avc=$preferAvc"] = CachedPlayback(finalSources)
             prunePlaybackCache()
-            finalSources
+            Result.success(finalSources)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (error: Exception) {
+            Result.failure(error)
         }
     }
 

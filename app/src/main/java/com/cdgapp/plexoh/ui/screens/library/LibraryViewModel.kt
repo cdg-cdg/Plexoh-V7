@@ -34,6 +34,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
@@ -118,6 +119,25 @@ private fun filterCompletedItems(input: CompletedItemsFilterInput): List<Library
     }
 }
 
+private data class ActiveDownloadsFilterInput(
+    val downloads: List<DownloadProgress>,
+    val selectedPlatform: PlatformFilter,
+    val searchQuery: String
+)
+
+private fun filterActiveDownloadIds(input: ActiveDownloadsFilterInput): List<String> {
+    val queryLower = input.searchQuery.trim().lowercase()
+    return input.downloads.filter { download ->
+        val matchesPlatform = input.selectedPlatform.key == null ||
+            download.platform.equals(input.selectedPlatform.key, ignoreCase = true)
+        val matchesSearch = queryLower.isEmpty() ||
+            download.title.lowercase().contains(queryLower) ||
+            download.resolutionOrCodec.lowercase().contains(queryLower) ||
+            download.platform.lowercase().contains(queryLower)
+        matchesPlatform && matchesSearch
+    }.map { it.downloadId }
+}
+
 @HiltViewModel
 class LibraryViewModel @OptIn(UnstableApi::class) @Inject constructor(
     private val libraryRepository: LibraryRepository,
@@ -129,6 +149,10 @@ class LibraryViewModel @OptIn(UnstableApi::class) @Inject constructor(
 ) : ViewModel() {
 
     val activeDownloads: StateFlow<List<DownloadProgress>> = libraryRepository.activeDownloads
+    val activeDownloadCount: StateFlow<Int> = activeDownloads
+        .map { it.size }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), activeDownloads.value.size)
     val completedItems: StateFlow<List<LibraryItem>> = libraryRepository.completedItems
 
     val watchLaterItems: StateFlow<List<WatchLaterItem>> = watchLaterDao.observeAll()
@@ -185,6 +209,22 @@ class LibraryViewModel @OptIn(UnstableApi::class) @Inject constructor(
                 filterCompletedItems(input)
             }
         }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    @kotlin.OptIn(ExperimentalCoroutinesApi::class)
+    val filteredActiveDownloadIds: StateFlow<List<String>> = combine(
+        activeDownloads,
+        selectedPlatform,
+        searchQuery
+    ) { downloads, platform, query ->
+        ActiveDownloadsFilterInput(downloads, platform, query)
+    }
+        .mapLatest { input ->
+            withContext(Dispatchers.Default) {
+                filterActiveDownloadIds(input)
+            }
+        }
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _storageSyncResult = MutableStateFlow<StorageSyncResult?>(null)

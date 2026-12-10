@@ -24,6 +24,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -36,6 +37,34 @@ import com.cdgapp.plexoh.domain.model.ShieldConfig
 import com.cdgapp.plexoh.domain.model.UserAgentMode
 import java.io.ByteArrayInputStream
 import java.net.URISyntaxException
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+private const val COOKIE_FLUSH_DEBOUNCE_MS = 1_000L
+
+private suspend fun flushCookies(mutex: Mutex) {
+    mutex.withLock {
+        try {
+            CookieManager.getInstance().flush()
+        } catch (error: RuntimeException) {
+            DiagnosticLogger.record("WebView", "No se pudieron guardar las cookies.", error)
+        }
+    }
+}
+
+private fun flushCookiesInBackground(mutex: Mutex) {
+    CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        flushCookies(mutex)
+    }
+}
 
 internal class WebPageState {
     @Volatile var currentUrl: String? = null
@@ -285,6 +314,20 @@ fun PlexohWebView(
     }
 
     val pendingTempCleanups = remember { mutableListOf<() -> Unit>() }
+    val cookieFlushScope = rememberCoroutineScope()
+    val cookieFlushMutex = remember { Mutex() }
+    val pendingCookieFlush = remember { AtomicReference<Job?>(null) }
+
+    fun scheduleCookieFlush() {
+        if (isIncognito) return
+        val job = cookieFlushScope.launch {
+            delay(COOKIE_FLUSH_DEBOUNCE_MS)
+            withContext(Dispatchers.IO) {
+                flushCookies(cookieFlushMutex)
+            }
+        }
+        pendingCookieFlush.getAndSet(job)?.cancel()
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -292,7 +335,8 @@ fun PlexohWebView(
             pendingTempCleanups.clear()
             controller.webView?.let { wv ->
                 if (!isIncognito) {
-                    runCatching { CookieManager.getInstance().flush() }
+                    pendingCookieFlush.getAndSet(null)?.cancel()
+                    flushCookiesInBackground(cookieFlushMutex)
                     val bundle = Bundle()
                     wv.saveState(bundle)
                     if (!bundle.isEmpty) {
@@ -360,9 +404,7 @@ fun PlexohWebView(
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        if (!isIncognito) {
-                            runCatching { CookieManager.getInstance().flush() }
-                        }
+                        scheduleCookieFlush()
                         controller.syncNavigationFlags()
                         view?.evaluateJavascript(buildAntiPopupScript(latestConfig.value), null)
                         view?.evaluateJavascript(buildSpaObserverScript(), null)

@@ -64,12 +64,14 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.cdgapp.plexoh.capture.CaptureModeService
-import com.cdgapp.plexoh.domain.model.DownloadStatus
+import com.cdgapp.plexoh.domain.model.DownloadProgress
+import com.cdgapp.plexoh.domain.model.LibraryItem
 import com.cdgapp.plexoh.ui.components.MusicMiniPlayerBar
 import com.cdgapp.plexoh.ui.components.MusicHubSheet
 import com.cdgapp.plexoh.ui.components.QualitySelectorSheet
 import com.cdgapp.plexoh.ui.state.LocalActivityCoordinator
 import com.cdgapp.plexoh.ui.theme.PlexohColors
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -113,8 +115,7 @@ fun HomeScreen(
     val playlistNames by viewModel.musicPlaylistNames.collectAsStateWithLifecycle()
     val capturePendingCount by viewModel.capturePendingCount.collectAsStateWithLifecycle()
     val captureModeEnabled by viewModel.captureModeEnabled.collectAsStateWithLifecycle()
-    val activeDownloads by viewModel.activeDownloads.collectAsStateWithLifecycle()
-    val completedItems by viewModel.completedItems.collectAsStateWithLifecycle()
+    val hasActiveDownloads by viewModel.hasActiveDownloads.collectAsStateWithLifecycle()
     val localMusicItems by viewModel.localMusicItems.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -267,8 +268,9 @@ fun HomeScreen(
                 playbackController = viewModel.musicPlaybackController,
                 youtubePlayback = youtubePlayback,
                 youtubePlaybackManager = viewModel.youtubeHubPlaybackManager,
-                activeDownloads = activeDownloads,
-                completedItems = completedItems,
+                activeDownloads = viewModel.activeDownloads,
+                completedItems = viewModel.completedItems,
+                hasActiveDownloads = hasActiveDownloads,
                 systemStatus = uiState.systemStatus,
                 onBackToPlayer = onOpenFullMusicPlayer,
                 onOpenYouTubeVideo = onOpenShorts,
@@ -533,8 +535,9 @@ private fun CarouselSection(
     playbackController: com.cdgapp.plexoh.data.playback.MusicPlaybackController,
     youtubePlayback: com.cdgapp.plexoh.data.playback.YouTubeHubPlaybackState,
     youtubePlaybackManager: com.cdgapp.plexoh.data.playback.YouTubeHubPlaybackManager,
-    activeDownloads: List<com.cdgapp.plexoh.domain.model.DownloadProgress>,
-    completedItems: List<com.cdgapp.plexoh.domain.model.LibraryItem>,
+    activeDownloads: StateFlow<List<DownloadProgress>>,
+    completedItems: StateFlow<List<LibraryItem>>,
+    hasActiveDownloads: Boolean,
     systemStatus: SystemStatusInfo,
     onBackToPlayer: () -> Unit,
     onOpenYouTubeVideo: () -> Unit,
@@ -559,8 +562,8 @@ private fun CarouselSection(
         if (youtubePlayback.nowPlaying != null) pagerState.animateScrollToPage(0)
     }
     // Auto-switch to downloads if starts
-    LaunchedEffect(activeDownloads.isNotEmpty()) {
-        if (activeDownloads.isNotEmpty()) pagerState.animateScrollToPage(1)
+    LaunchedEffect(hasActiveDownloads) {
+        if (hasActiveDownloads) pagerState.animateScrollToPage(1)
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -822,7 +825,12 @@ private fun HomeYouTubeProgressBar(
 }
 
 @Composable
-private fun DownloadsPage(active: List<com.cdgapp.plexoh.domain.model.DownloadProgress>, completed: List<com.cdgapp.plexoh.domain.model.LibraryItem>) {
+private fun DownloadsPage(
+    activeDownloads: StateFlow<List<DownloadProgress>>,
+    completedItems: StateFlow<List<LibraryItem>>
+) {
+    val active by activeDownloads.collectAsStateWithLifecycle()
+    val completed by completedItems.collectAsStateWithLifecycle()
     val current = active.firstOrNull() ?: completed.firstOrNull()
     if (current == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
