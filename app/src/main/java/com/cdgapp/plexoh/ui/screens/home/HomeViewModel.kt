@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import com.cdgapp.plexoh.capture.CaptureQueueRepository
-import com.cdgapp.plexoh.data.diagnostics.DiagnosticLogger
 import com.cdgapp.plexoh.data.local.FavoriteSiteDao
 import com.cdgapp.plexoh.data.local.FavoriteSiteEntity
 import com.cdgapp.plexoh.data.local.WatchLaterDao
@@ -34,7 +33,7 @@ import kotlinx.coroutines.Job
 import okhttp3.OkHttpClient
 
 data class SystemStatusInfo(
-    val freeStorageGb: Double = 0.0,
+    val freeStorageGb: Double? = null,
     val ytdlpStatus: EngineStatus = EngineStatus("yt-dlp", "Cargando", "Desconocido"),
     val newPipeStatus: EngineStatus = EngineStatus("NewPipe", "Cargando", "Nativo"),
     val blockedCount: Int = 0
@@ -150,7 +149,7 @@ class HomeViewModel @Inject constructor(
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     @Volatile
-    private var cachedFreeStorageGb: Double = 0.0
+    private var cachedFreeStorageGb: Double? = null
     @Volatile
     private var lastStorageProbeMillis: Long = 0L
     @Volatile
@@ -193,17 +192,8 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private suspend fun getFreeStorageGb(): Double {
-        return try {
-            libraryRepository.getAvailableStorageBytes().toDouble() / (1024.0 * 1024.0 * 1024.0)
-        } catch (e: IllegalArgumentException) {
-            DiagnosticLogger.record("HomeViewModel", "No se pudo consultar el almacenamiento disponible", e)
-            cachedFreeStorageGb
-        } catch (e: SecurityException) {
-            DiagnosticLogger.record("HomeViewModel", "No se pudo consultar el almacenamiento disponible", e)
-            cachedFreeStorageGb
-        }
-    }
+    private suspend fun getFreeStorageGb(): Double? =
+        libraryRepository.getAvailableStorageBytes()?.toDouble()?.div(1024.0 * 1024.0 * 1024.0)
 
     fun onSearchInputChange(value: String) = _uiState.update { it.copy(searchInput = value) }
 

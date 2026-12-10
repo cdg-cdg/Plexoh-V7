@@ -27,13 +27,18 @@ import com.cdgapp.plexoh.security.BiometricAuthHelper
 import com.cdgapp.plexoh.ui.state.PlexohActivityCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class LibraryFilterTab(val label: String, val category: MediaCategory?) {
     ALL("Todo", null),
@@ -75,6 +80,42 @@ object LibraryFilterHelpers {
     fun isVideoItem(item: LibraryItem): Boolean =
         !isAudioItem(item) && !isImageItem(item) &&
             (item.category == MediaCategory.VIDEO || item.category == MediaCategory.BATCH)
+}
+
+private data class CompletedItemsFilterInput(
+    val items: List<LibraryItem>,
+    val selectedTab: LibraryFilterTab,
+    val selectedPlatform: PlatformFilter,
+    val sortOrder: LibrarySortOrder,
+    val searchQuery: String
+)
+
+private fun filterCompletedItems(input: CompletedItemsFilterInput): List<LibraryItem> {
+    val queryLower = input.searchQuery.trim().lowercase()
+    val filteredItems = input.items.filter { item ->
+        val matchesTab = when (input.selectedTab) {
+            LibraryFilterTab.ALL -> true
+            LibraryFilterTab.DOWNLOADING -> false
+            LibraryFilterTab.VIDEO -> LibraryFilterHelpers.isVideoItem(item)
+            LibraryFilterTab.MUSIC -> LibraryFilterHelpers.isAudioItem(item)
+            LibraryFilterTab.IMAGES -> LibraryFilterHelpers.isImageItem(item)
+            LibraryFilterTab.BATCHES -> item.isBatchItem || item.category == MediaCategory.BATCH
+            LibraryFilterTab.WATCH_LATER -> false
+        }
+        val matchesPlatform = input.selectedPlatform.key == null ||
+            item.platform.equals(input.selectedPlatform.key, ignoreCase = true)
+        val matchesSearch = queryLower.isEmpty() ||
+            item.title.lowercase().contains(queryLower) ||
+            item.resolutionOrCodec.lowercase().contains(queryLower) ||
+            item.platform.lowercase().contains(queryLower)
+        matchesTab && matchesPlatform && matchesSearch
+    }
+
+    return when (input.sortOrder) {
+        LibrarySortOrder.RECENT -> filteredItems.sortedByDescending { it.createdAtMillis }
+        LibrarySortOrder.SIZE_DESC -> filteredItems.sortedByDescending { it.sizeBytes }
+        LibrarySortOrder.DURATION_DESC -> filteredItems.sortedByDescending { it.durationSeconds }
+    }
 }
 
 @HiltViewModel
@@ -128,6 +169,23 @@ class LibraryViewModel @OptIn(UnstableApi::class) @Inject constructor(
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    @kotlin.OptIn(ExperimentalCoroutinesApi::class)
+    val filteredCompletedItems: StateFlow<List<LibraryItem>> = combine(
+        completedItems,
+        selectedTab,
+        selectedPlatform,
+        sortOrder,
+        searchQuery
+    ) { items, tab, platform, order, query ->
+        CompletedItemsFilterInput(items, tab, platform, order, query)
+    }
+        .mapLatest { input ->
+            withContext(Dispatchers.Default) {
+                filterCompletedItems(input)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _storageSyncResult = MutableStateFlow<StorageSyncResult?>(null)
     val storageSyncResult: StateFlow<StorageSyncResult?> = _storageSyncResult.asStateFlow()

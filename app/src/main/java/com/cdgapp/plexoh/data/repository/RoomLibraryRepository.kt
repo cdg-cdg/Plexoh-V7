@@ -9,6 +9,7 @@ import androidx.work.*
 import coil.annotation.ExperimentalCoilApi
 import coil.imageLoader
 import coil.memory.MemoryCache
+import com.cdgapp.plexoh.data.diagnostics.DiagnosticLogger
 import com.cdgapp.plexoh.data.local.*
 import com.cdgapp.plexoh.data.preferences.PlexohPreferences
 import com.cdgapp.plexoh.data.url.SocialUrlNormalizer
@@ -274,7 +275,7 @@ class RoomLibraryRepository @Inject constructor(
         }
     }
 
-    override suspend fun getAvailableStorageBytes(): Long = withContext(Dispatchers.IO) {
+    override suspend fun getAvailableStorageBytes(): Long? = withContext(Dispatchers.IO) {
         queryAvailableStorageBytes()
     }
 
@@ -301,9 +302,8 @@ class RoomLibraryRepository @Inject constructor(
             missingLocalIds.value = missingIds.toSet()
         }
         
-        val freeSpaceBytes = runCatching { queryAvailableStorageBytes() }.getOrDefault(-1L)
-        
-        val isLowSpace = freeSpaceBytes in 0..(500 * 1024 * 1024L) // < 500MB
+        val freeSpaceBytes = queryAvailableStorageBytes()
+        val isLowSpace = freeSpaceBytes?.let { it in 0..(500 * 1024 * 1024L) }
         
         StorageSyncResult(
             verifiedCount = completed.size - missingCount,
@@ -443,8 +443,22 @@ class RoomLibraryRepository @Inject constructor(
         return File(appDownloads ?: context.filesDir, preferences.state.value.downloadSubfolder.ifBlank { "Plexoh" }).apply { mkdirs() }
     }
 
-    private fun queryAvailableStorageBytes(): Long {
-        return StatFs(resolvePlexohBaseDir().path).availableBytes
+    private fun queryAvailableStorageBytes(): Long? {
+        return try {
+            val availableBytes = StatFs(resolvePlexohBaseDir().path).availableBytes
+            if (availableBytes >= 0L) {
+                availableBytes
+            } else {
+                DiagnosticLogger.record("LibraryRepository", "StatFs devolvió espacio disponible negativo")
+                null
+            }
+        } catch (e: IllegalArgumentException) {
+            DiagnosticLogger.record("LibraryRepository", "No se pudo consultar el almacenamiento disponible", e)
+            null
+        } catch (e: SecurityException) {
+            DiagnosticLogger.record("LibraryRepository", "No se pudo consultar el almacenamiento disponible", e)
+            null
+        }
     }
 
     private fun entityToProgress(entity: DownloadItemEntity): DownloadProgress {
