@@ -37,7 +37,7 @@ dependencia de pruebas. Los stubs antiguos no conectados se han retirado.
 ## Requisitos
 
 - JDK 21.
-- Android SDK con API 35.
+- Android SDK con API 36.
 - `app/google-services.json` para la configuracion de Firebase incluida en el
   proyecto.
 
@@ -52,19 +52,22 @@ versionarse.
 ./gradlew lintDebug detekt ktlintCheck
 ```
 
-La APK Debug se genera en
-`app/build/outputs/apk/debug/`. Actualmente solo se empaqueta `arm64-v8a`, sin
-APK universal. El tamano medido ronda 108 MB; las principales contribuciones
-son LibVLC, FFmpeg/Python de yt-dlp y sus dependencias nativas. Reducirlo de
-forma sustancial requeriria retirar o sustituir alguno de esos motores.
+La APK Debug se genera en `app/build/outputs/apk/debug/`. Se generan APK
+separadas para `arm64-v8a` y `armeabi-v7a`, sin APK universal. El tamano medido
+ronda 108 MB; las principales contribuciones son LibVLC, FFmpeg/Python de
+yt-dlp y sus dependencias nativas. Reducirlo de forma sustancial requeriria
+retirar o sustituir alguno de esos motores.
 
 `lintDebug` tiene hallazgos pendientes. Detekt y ktlint estan configurados para
 no fallar el build cuando detectan problemas; una ejecucion exitosa no implica
 que esos analisis esten limpios.
 
 La configuracion `release` aun no define firma de distribucion ni minificacion.
-El workflow de GitHub Actions compila y publica como artefacto una APK Debug;
-no constituye un proceso de release.
+El workflow de GitHub Actions compila las APK Debug al hacer push, abrir o
+actualizar un pull request, o al ejecutarlo manualmente desde **Actions >
+Compilar APK Plexoh > Run workflow**. Descarga `Plexoh-App-APK` desde los
+artefactos de la ejecucion; contiene las APK por arquitectura y no constituye
+un proceso de release.
 
 ## Versiones principales
 
