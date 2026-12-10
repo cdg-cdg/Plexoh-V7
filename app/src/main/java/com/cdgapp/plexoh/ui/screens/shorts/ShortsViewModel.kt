@@ -31,10 +31,12 @@ import com.cdgapp.plexoh.domain.contracts.LibraryRepository
 import com.cdgapp.plexoh.domain.contracts.ShieldFilterProvider
 import com.cdgapp.plexoh.domain.model.*
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.Collections
 import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.abs
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 
@@ -131,6 +133,7 @@ class ShortsViewModel @Inject constructor(
     private var activeVideoFeedIndex = 0
 
     private val autoEnrichedUrls = mutableSetOf<String>()
+    private val prefetchedStreamKeys = Collections.synchronizedSet(LinkedHashSet<String>())
 
     val categories: List<ShortsCategory> = DEFAULT_CATEGORIES
 
@@ -890,8 +893,8 @@ class ShortsViewModel @Inject constructor(
         val items = _uiState.value.items
         if (index !in items.indices) return
         activeShortPageIndex = index
-        resolveUrl(items[index].sourceUrl, prefetch = false, chainNextShortPrefetchIndex = index + 1)
-        items.getOrNull(index + 2)?.let { resolveUrl(it.sourceUrl, prefetch = true) }
+        resolveUrl(items[index].sourceUrl, prefetch = false, chainNextShortPrefetchIndex = index + 2)
+        items.getOrNull(index + 1)?.let { resolveUrl(it.sourceUrl, prefetch = true) }
         syncPreloadWindow()
         if (index >= items.lastIndex - 4) loadNextPage()
     }
@@ -1042,7 +1045,10 @@ class ShortsViewModel @Inject constructor(
                                 autoEnrichedUrls.clear()
                                 autoEnrichedUrls.add(url)
                             }
-                            enrichAudioTracksAndVariants(url, silent = true)
+                            launch {
+                                delay(if (preferredLang.isNotBlank()) 350L else 1_200L)
+                                enrichAudioTracksAndVariants(url, silent = true)
+                            }
                         }
                         syncPreloadWindow()
                         if (prefetch) {
@@ -1054,26 +1060,28 @@ class ShortsViewModel @Inject constructor(
                             }
                         }
                         if (_uiState.value.hubSettings.useSponsorBlock) {
-                            sponsorBlockRepository.fetchSegments(url)
-                                .onSuccess { segments ->
-                                    youtubeHubPlaybackManager.setSponsorSegments(url, segments)
-                                    _uiState.update {
-                                        it.copy(
-                                            sponsorSegments = it.sponsorSegments.putBounded(
-                                                url,
-                                                segments,
-                                                protectedUrls(it)
+                            launch {
+                                sponsorBlockRepository.fetchSegments(url)
+                                    .onSuccess { segments ->
+                                        youtubeHubPlaybackManager.setSponsorSegments(url, segments)
+                                        _uiState.update {
+                                            it.copy(
+                                                sponsorSegments = it.sponsorSegments.putBounded(
+                                                    url,
+                                                    segments,
+                                                    protectedUrls(it)
+                                                )
                                             )
+                                        }
+                                    }
+                                    .onFailure { error ->
+                                        DiagnosticLogger.record(
+                                            "YouTubeHub/SponsorBlock",
+                                            "No se pudieron consultar segmentos para $url",
+                                            error
                                         )
                                     }
-                                }
-                                .onFailure { error ->
-                                    DiagnosticLogger.record(
-                                        "YouTubeHub/SponsorBlock",
-                                        "No se pudieron consultar segmentos para $url",
-                                        error
-                                    )
-                                }
+                            }
                         }
                     }
                     .onFailure { err ->
@@ -1205,11 +1213,23 @@ class ShortsViewModel @Inject constructor(
             state = state,
             isShortsMode = isShortsMode
         )
+        val prefetchKey = "$videoUrlToPrefetch|${audioUrlToPrefetch.orEmpty()}"
+        synchronized(prefetchedStreamKeys) {
+            if (!prefetchedStreamKeys.add(prefetchKey)) return
+            if (prefetchedStreamKeys.size > 60) {
+                prefetchedStreamKeys.iterator().let { iterator ->
+                    if (iterator.hasNext()) {
+                        iterator.next()
+                        iterator.remove()
+                    }
+                }
+            }
+        }
         mediaCache.prefetchUrl(videoUrlToPrefetch, headers = PlexohMediaCache.YOUTUBE_PLAYBACK_HEADERS)
         if (audioUrlToPrefetch != null) {
             mediaCache.prefetchUrl(
                 url = audioUrlToPrefetch,
-                maxPrefetchBytes = 512_000L,
+                maxPrefetchBytes = 192_000L,
                 headers = PlexohMediaCache.YOUTUBE_PLAYBACK_HEADERS
             )
         }

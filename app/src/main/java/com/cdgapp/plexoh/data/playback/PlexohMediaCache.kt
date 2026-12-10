@@ -60,8 +60,8 @@ class PlexohMediaCache @Inject constructor(
         }
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(resolvedUa)
-            .setConnectTimeoutMs(20_000)
-            .setReadTimeoutMs(25_000)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
             .setAllowCrossProtocolRedirects(true)
             .apply {
                 if (filteredHeaders.isNotEmpty()) {
@@ -73,6 +73,10 @@ class PlexohMediaCache @Inject constructor(
             .setCache(simpleCache)
             .setUpstreamDataSourceFactory(upstreamFactory)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
+
+    suspend fun warmUp() = withContext(Dispatchers.IO) {
+        runCatching { simpleCache }
     }
 
     suspend fun getCacheUsageBytes(): Long = withContext(Dispatchers.IO) {
@@ -119,7 +123,7 @@ class PlexohMediaCache @Inject constructor(
     }
 
     companion object {
-        private const val DEFAULT_PREFETCH_BYTES = 1_500_000L
+        private const val DEFAULT_PREFETCH_BYTES = 450_000L
         private const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         val YOUTUBE_PLAYBACK_HEADERS = mapOf(

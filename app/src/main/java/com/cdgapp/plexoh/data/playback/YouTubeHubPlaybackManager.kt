@@ -99,8 +99,8 @@ class YouTubeHubPlaybackManager @Inject constructor(
         mediaCache.buildCacheDataSourceFactory(PlexohMediaCache.YOUTUBE_PLAYBACK_HEADERS)
     )
     private val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(8_000, 25_000, 400, 1_000)
-        .setBackBuffer(15_000, true)
+        .setBufferDurationsMs(6_000, 20_000, 200, 650)
+        .setBackBuffer(10_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
@@ -149,11 +149,11 @@ class YouTubeHubPlaybackManager @Inject constructor(
             when (delta) {
                 0 -> DefaultPreloadManager.Status(
                     DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS,
-                    3_000L
+                    2_200L
                 )
                 1 -> DefaultPreloadManager.Status(
                     DefaultPreloadManager.Status.STAGE_LOADED_FOR_DURATION_MS,
-                    2_500L
+                    1_500L
                 )
                 2 -> DefaultPreloadManager.Status(
                     DefaultPreloadManager.Status.STAGE_SOURCE_PREPARED
@@ -179,6 +179,16 @@ class YouTubeHubPlaybackManager @Inject constructor(
 
     private fun ensurePreloadHolderLocked(): PreloadHolder =
         preloadHolder ?: PreloadHolder().also { preloadHolder = it }
+
+    fun warmUpPreloader() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            synchronized(playerLock) { ensurePreloadHolderLocked() }
+        } else {
+            scope.launch(Dispatchers.Main.immediate) {
+                synchronized(playerLock) { ensurePreloadHolderLocked() }
+            }
+        }
+    }
 
     private val _state = MutableStateFlow(YouTubeHubPlaybackState())
     val state: StateFlow<YouTubeHubPlaybackState> = _state.asStateFlow()

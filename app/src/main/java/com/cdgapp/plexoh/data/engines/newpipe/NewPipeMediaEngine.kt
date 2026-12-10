@@ -18,6 +18,8 @@ import com.yausername.youtubedl_android.YoutubeDLRequest
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.channels.ProducerScope
 import kotlinx.coroutines.flow.Flow
@@ -179,10 +181,10 @@ class NewPipeMediaEngine @Inject constructor(
     private val metadataCache = ConcurrentHashMap<String, CachedMetadata>()
     private val searchCache = ConcurrentHashMap<String, CachedSearch>()
     private val httpClient: OkHttpClient = baseHttpClient.newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
         .cache(Cache(java.io.File(context.cacheDir, "newpipe_http"), 16L * 1024L * 1024L))
         .retryOnConnectionFailure(true)
         .build()
@@ -193,6 +195,38 @@ class NewPipeMediaEngine @Inject constructor(
     fun supportsUrl(url: String): Boolean {
         val lower = url.lowercase()
         return lower.contains("youtube.com/") || lower.contains("youtu.be/") || lower.contains("music.youtube.com/")
+    }
+
+    suspend fun warmUpHub(
+        startupCategory: String = "#trending",
+        isShortsTab: Boolean = false
+    ): List<ShortVideoItem> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        if (!networkChecker.isNetworkAvailable()) return@withContext emptyList()
+        val cleanBase = startupCategory.trim().ifBlank { "#trending" }
+        val primaryQuery = if (isShortsTab) {
+            when {
+                cleanBase == "#trending" || cleanBase.equals("#shorts", ignoreCase = true) -> "#shorts"
+                cleanBase.contains("#shorts", ignoreCase = true) -> cleanBase
+                else -> "$cleanBase #shorts"
+            }
+        } else {
+            cleanBase
+        }
+        val primaryItems = fetchYouTubeHubCategory(primaryQuery, filterShorts = isShortsTab)
+            .getOrNull()?.items.orEmpty()
+        val secondaryShorts = !isShortsTab
+        val secondaryQuery = if (secondaryShorts) {
+            when {
+                cleanBase == "#trending" || cleanBase.equals("#shorts", ignoreCase = true) -> "#shorts"
+                cleanBase.contains("#shorts", ignoreCase = true) -> cleanBase
+                else -> "$cleanBase #shorts"
+            }
+        } else {
+            cleanBase
+        }
+        runCatching { fetchYouTubeHubCategory(secondaryQuery, filterShorts = secondaryShorts) }
+        primaryItems
     }
 
     private suspend fun ensureInitialized() {
@@ -385,73 +419,122 @@ class NewPipeMediaEngine @Inject constructor(
                 } else {
                     val cleanCat = categoryQuery.trim()
                     val isGenericShorts = isTrending || cleanCat.equals("#shorts", true)
-                    val queriesToTry = when {
-                        filterShorts && isGenericShorts -> listOf("#shorts", "shorts español", "youtube shorts")
-                        filterShorts -> {
-                            val base = cleanCat.replace("#shorts", "", ignoreCase = true).trim()
-                            listOf(cleanCat, "$base shorts").distinct()
-                        }
-                        else -> listOf(cleanCat)
-                    }
-                    val aggregated = linkedMapOf<String, ShortVideoItem>()
-                    var lastHandler: org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler? = null
-                    var lastNextPage: Page? = null
-                    for (candidateQuery in queriesToTry) {
-                        val handler = service.searchQHFactory.fromQuery(candidateQuery)
-                        val info = runCatching { SearchInfo.getInfo(service, handler) }.getOrNull()
-                        val collected = if (info != null) {
-                            mapHubItems(
-                                info.relatedItems.filterIsInstance<StreamInfoItem>(),
-                                filterShorts
-                            ).toMutableList()
-                        } else {
-                            mutableListOf()
-                        }
-                        var nextPage = info?.nextPage
-                        var attempts = 0
-                        while (filterShorts && (aggregated.size + collected.size) < 8 && nextPage != null && attempts < 2) {
-                            attempts++
-                            val extraPage = runCatching {
-                                SearchInfo.getMoreItems(service, handler, nextPage)
-                            }.getOrNull() ?: break
-                            collected += mapHubItems(
-                                extraPage.items.filterIsInstance<StreamInfoItem>(),
-                                true
+                    if (filterShorts && isGenericShorts) {
+                        val fastShorts = fetchShortsHybridFallback(categoryQuery)
+                        if (fastShorts.size >= 8) {
+                            mappedItems = fastShorts
+                            continuation = HubContinuation(
+                                page = null,
+                                ytDlpSearchQuery = "#shorts",
+                                ytDlpOffset = mappedItems.size
                             )
-                            nextPage = extraPage.nextPage
                         }
-                        collected.forEach { item ->
-                            aggregated.putIfAbsent(item.sourceUrl, item)
-                        }
-                        lastHandler = handler
-                        lastNextPage = nextPage
-                        if (!filterShorts || aggregated.size >= 10) break
                     }
 
-                    mappedItems = aggregated.values.toList()
-                    continuation = if (lastHandler != null && lastNextPage != null) {
-                        HubContinuation(lastNextPage, searchHandler = lastHandler)
-                    } else {
-                        null
-                    }
+                    if (mappedItems.isEmpty()) {
+                        val queriesToTry = when {
+                            filterShorts && isGenericShorts -> listOf("#shorts", "shorts español")
+                            filterShorts -> {
+                                val base = cleanCat.replace("#shorts", "", ignoreCase = true).trim()
+                                listOf(cleanCat, "$base shorts").distinct()
+                            }
+                            else -> listOf(cleanCat)
+                        }
+                        val aggregated = linkedMapOf<String, ShortVideoItem>()
+                        var lastHandler: org.schabi.newpipe.extractor.linkhandler.SearchQueryHandler? = null
+                        var lastNextPage: Page? = null
 
-                    if (filterShorts && mappedItems.size < 8) {
-                        val hybridShorts = fetchShortsHybridFallback(categoryQuery)
-                        if (hybridShorts.isNotEmpty()) {
-                            mappedItems = (mappedItems + hybridShorts).distinctBy { it.sourceUrl }
-                            if (continuation == null) {
-                                val normalizedQuery = when {
-                                    categoryQuery.equals("#trending", true) ||
-                                        categoryQuery.equals("trending", true) ||
-                                        categoryQuery.equals("#shorts", true) -> "#shorts"
-                                    categoryQuery.contains("#shorts", true) -> categoryQuery
-                                    else -> "$categoryQuery #shorts"
+                        if (filterShorts && !isGenericShorts) {
+                            val normalizedTopic = if (cleanCat.contains("#shorts", true)) cleanCat else "$cleanCat #shorts"
+                            coroutineScope {
+                                val innerTubeDeferred = async(Dispatchers.IO) {
+                                    runCatching { fetchShortsViaInnerTubeSearch(normalizedTopic) }
+                                        .getOrDefault(emptyList())
                                 }
-                                continuation = HubContinuation(
-                                    page = null,
-                                    ytDlpSearchQuery = normalizedQuery,
-                                    ytDlpOffset = mappedItems.size
-                                )
+                                val primaryHandler = service.searchQHFactory.fromQuery(queriesToTry.first())
+                                val primaryInfo = runCatching { SearchInfo.getInfo(service, primaryHandler) }.getOrNull()
+                                lastHandler = primaryHandler
+                                lastNextPage = primaryInfo?.nextPage
+                                primaryInfo?.let { info ->
+                                    mapHubItems(
+                                        info.relatedItems.filterIsInstance<StreamInfoItem>(),
+                                        true
+                                    ).forEach { aggregated.putIfAbsent(it.sourceUrl, it) }
+                                }
+                                innerTubeDeferred.await().forEach { aggregated.putIfAbsent(it.sourceUrl, it) }
+                            }
+                            val nextPage = lastNextPage
+                            if (aggregated.size < 8 && nextPage != null && lastHandler != null) {
+                                val extraPage = runCatching {
+                                    SearchInfo.getMoreItems(service, requireNotNull(lastHandler), nextPage)
+                                }.getOrNull()
+                                if (extraPage != null) {
+                                    mapHubItems(
+                                        extraPage.items.filterIsInstance<StreamInfoItem>(),
+                                        true
+                                    ).forEach { aggregated.putIfAbsent(it.sourceUrl, it) }
+                                    lastNextPage = extraPage.nextPage
+                                }
+                            }
+                        } else {
+                            for (candidateQuery in queriesToTry) {
+                                val handler = service.searchQHFactory.fromQuery(candidateQuery)
+                                val info = runCatching { SearchInfo.getInfo(service, handler) }.getOrNull()
+                                val collected = if (info != null) {
+                                    mapHubItems(
+                                        info.relatedItems.filterIsInstance<StreamInfoItem>(),
+                                        filterShorts
+                                    ).toMutableList()
+                                } else {
+                                    mutableListOf()
+                                }
+                                var nextPage = info?.nextPage
+                                var attempts = 0
+                                while (filterShorts && (aggregated.size + collected.size) < 8 && nextPage != null && attempts < 1) {
+                                    attempts++
+                                    val extraPage = runCatching {
+                                        SearchInfo.getMoreItems(service, handler, nextPage)
+                                    }.getOrNull() ?: break
+                                    collected += mapHubItems(
+                                        extraPage.items.filterIsInstance<StreamInfoItem>(),
+                                        true
+                                    )
+                                    nextPage = extraPage.nextPage
+                                }
+                                collected.forEach { item ->
+                                    aggregated.putIfAbsent(item.sourceUrl, item)
+                                }
+                                lastHandler = handler
+                                lastNextPage = nextPage
+                                if (!filterShorts || aggregated.size >= 10) break
+                            }
+                        }
+
+                        mappedItems = aggregated.values.toList()
+                        continuation = if (lastHandler != null && lastNextPage != null) {
+                            HubContinuation(lastNextPage, searchHandler = lastHandler)
+                        } else {
+                            null
+                        }
+
+                        if (filterShorts && mappedItems.size < 8) {
+                            val hybridShorts = fetchShortsHybridFallback(categoryQuery)
+                            if (hybridShorts.isNotEmpty()) {
+                                mappedItems = (mappedItems + hybridShorts).distinctBy { it.sourceUrl }
+                                if (continuation == null) {
+                                    val normalizedQuery = when {
+                                        categoryQuery.equals("#trending", true) ||
+                                            categoryQuery.equals("trending", true) ||
+                                            categoryQuery.equals("#shorts", true) -> "#shorts"
+                                        categoryQuery.contains("#shorts", true) -> categoryQuery
+                                        else -> "$categoryQuery #shorts"
+                                    }
+                                    continuation = HubContinuation(
+                                        page = null,
+                                        ytDlpSearchQuery = normalizedQuery,
+                                        ytDlpOffset = mappedItems.size
+                                    )
+                                }
                             }
                         }
                     }
@@ -469,7 +552,7 @@ class NewPipeMediaEngine @Inject constructor(
         }.onFailure { error: Throwable -> DiagnosticLogger.record("NewPipe", "Error Hub", error) }
     }
 
-    private suspend fun fetchShortsHybridFallback(categoryQuery: String): List<ShortVideoItem> {
+    private suspend fun fetchShortsHybridFallback(categoryQuery: String): List<ShortVideoItem> = coroutineScope {
         val cleanQuery = categoryQuery.trim()
         val isGeneric = cleanQuery.equals("#trending", true) ||
             cleanQuery.equals("trending", true) ||
@@ -480,22 +563,28 @@ class NewPipeMediaEngine @Inject constructor(
             else -> "$cleanQuery #shorts"
         }
 
-        val combined = linkedMapOf<String, ShortVideoItem>()
-        if (isGeneric) {
-            runCatching { fetchShortsViaWebShortsPage() }
-                .onFailure { DiagnosticLogger.record("NewPipe/Shorts", "Fallback web /shorts falló", it) }
+        val webShortsDeferred: kotlinx.coroutines.Deferred<List<ShortVideoItem>>? = if (isGeneric) {
+            async(Dispatchers.IO) {
+                runCatching { fetchShortsViaWebShortsPage() }
+                    .onFailure { DiagnosticLogger.record("NewPipe/Shorts", "Fallback web /shorts falló", it) }
+                    .getOrDefault(emptyList())
+            }
+        } else {
+            null
+        }
+        val innerTubeDeferred = async(Dispatchers.IO) {
+            runCatching { fetchShortsViaInnerTubeSearch(normalizedQuery) }
+                .onFailure { DiagnosticLogger.record("NewPipe/Shorts", "Fallback InnerTube falló", it) }
                 .getOrDefault(emptyList())
-                .forEach { combined.putIfAbsent(it.sourceUrl, it) }
         }
 
-        runCatching { fetchShortsViaInnerTubeSearch(normalizedQuery) }
-            .onFailure { DiagnosticLogger.record("NewPipe/Shorts", "Fallback InnerTube falló", it) }
-            .getOrDefault(emptyList())
-            .forEach { combined.putIfAbsent(it.sourceUrl, it) }
+        val combined = linkedMapOf<String, ShortVideoItem>()
+        webShortsDeferred?.await()?.forEach { combined.putIfAbsent(it.sourceUrl, it) }
+        innerTubeDeferred.await().forEach { combined.putIfAbsent(it.sourceUrl, it) }
 
-        if (combined.isNotEmpty()) return combined.values.toList()
+        if (combined.isNotEmpty()) return@coroutineScope combined.values.toList()
 
-        return runCatching { fetchShortsViaYtDlp(normalizedQuery) }
+        runCatching { fetchShortsViaYtDlp(normalizedQuery) }
             .onFailure { DiagnosticLogger.record("NewPipe/Shorts", "Fallback yt-dlp Shorts falló", it) }
             .getOrDefault(emptyList())
     }
@@ -728,6 +817,15 @@ class NewPipeMediaEngine @Inject constructor(
             val cleanUrl = channelUrl.trim()
             val cacheKey = "channel:$cleanUrl:$shortsOnly"
 
+            if (pageToken == null) {
+                hubCache[cacheKey]?.takeIf { it.isFresh() && it.value.isNotEmpty() }?.let { cached ->
+                    return@runCatching YouTubeHubPage(
+                        cached.value,
+                        cached.nextPage?.let { registerPageCursor(cacheKey, it) }
+                    )
+                }
+            }
+
             val mapped: List<ShortVideoItem>
             val continuation: HubContinuation?
             if (pageToken != null) {
@@ -765,6 +863,11 @@ class NewPipeMediaEngine @Inject constructor(
                 continuation = tabInfo.nextPage?.let {
                     HubContinuation(it, channelTabHandler = targetTab)
                 }
+            }
+
+            if (pageToken == null && mapped.isNotEmpty()) {
+                hubCache[cacheKey] = CachedHub(mapped, continuation)
+                pruneHubCache()
             }
 
             YouTubeHubPage(
@@ -2048,7 +2151,7 @@ private data class CachedHub(
     val nextPage: HubContinuation?,
     val createdAt: Long = System.currentTimeMillis()
 ) {
-    fun isFresh(): Boolean = System.currentTimeMillis() - createdAt < 5 * 60 * 1000L
+    fun isFresh(): Boolean = System.currentTimeMillis() - createdAt < 8 * 60 * 1000L
 }
 
 private data class CachedMetadata(val value: MediaMetadata, val createdAt: Long = System.currentTimeMillis()) {
