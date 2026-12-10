@@ -1,8 +1,8 @@
-name: Compilar APK Plexoh
+name: Compilar Plexoh Pruebas
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "Plexoh-Pruebas" ]
   workflow_dispatch:
 
 jobs:
@@ -17,7 +17,10 @@ jobs:
         uses: actions/setup-java@v4
         with:
           java-version: '21'
-          distribution: 'jetbrains'
+          distribution: 'temurin'
+
+      - name: Dar permisos a Gradle
+        run: chmod +x gradlew
 
       - name: Compilar APK Debug
         run: ./gradlew assembleDebug
