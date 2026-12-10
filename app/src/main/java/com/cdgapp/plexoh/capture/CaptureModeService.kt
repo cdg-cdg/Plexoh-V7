@@ -111,6 +111,13 @@ class CaptureModeService : Service() {
         return START_STICKY
     }
 
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        preferences.setCaptureModeEnabled(false)
+        notificationManager.cancel(DETECTION_NOTIFICATION_ID)
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
     private fun showDetectionNotification(metadata: MediaMetadata) {
         val platform = metadata.sourceUrl.let { url ->
             when {
